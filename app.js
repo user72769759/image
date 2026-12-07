@@ -304,7 +304,8 @@ const toDoc = p => ({ x: (p.x - S.view.x) / S.view.zoom, y: (p.y - S.view.y) / S
 function render() {
   const { zoom, x, y } = S.view, D = S.doc;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = '#18181a'; ctx.fillRect(0, 0, cv.width, cv.height);
+  BLUE = css('--acc') || BLUE;
+  ctx.fillStyle = css('--well') || '#0c0d0e'; ctx.fillRect(0, 0, cv.width, cv.height);
   // artboard shadow
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 24 * dpr; ctx.fillStyle = '#000';
@@ -322,7 +323,8 @@ function render() {
   if (S.editing) positionEditor();
 }
 
-const BLUE = '#0d99ff';
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let BLUE = css('--acc') || '#ff3d2e';  // 선택·핸들 색 = music 신호 빨강
 const HANDLES = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]];
 function handlesFor(L) {
   const hs = L.type === 'text' ? HANDLES.filter(([a, b]) => a && b) : HANDLES;
@@ -346,7 +348,7 @@ function square(p, s = 7) {
 function drawOverlays() {
   const D = S.doc, z = S.view.zoom;
   // artboard label
-  ctx.font = "500 11px 'Pretendard', sans-serif"; ctx.fillStyle = '#8a8a93'; ctx.textBaseline = 'bottom'; ctx.textAlign = 'left';
+  ctx.font = "500 11px 'IBM Plex Sans KR', sans-serif"; ctx.fillStyle = css('--mute'); ctx.textBaseline = 'bottom'; ctx.textAlign = 'left';
   ctx.fillText(`${D.name}  ${D.width} × ${D.height}`, S.view.x, S.view.y - 6);
 
   // hover
@@ -366,7 +368,7 @@ function drawOverlays() {
       // size label
       const b = aabb(L), p = toScreen({ x: (b.x + b.x2) / 2, y: b.y2 });
       const t = `${Math.round(L.w)} × ${Math.round(L.h)}`;
-      ctx.font = "600 10px 'JetBrains Mono', monospace"; const tw = ctx.measureText(t).width + 10;
+      ctx.font = "600 10px 'IBM Plex Sans KR', sans-serif"; const tw = ctx.measureText(t).width + 10;
       ctx.fillStyle = BLUE; ctx.beginPath(); ctx.roundRect(p.x - tw / 2, p.y + 8, tw, 17, 3); ctx.fill();
       ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(t, p.x, p.y + 16.5);
     }
@@ -374,11 +376,11 @@ function drawOverlays() {
   // marquee
   if (S.marquee) {
     const m = S.marquee, a = toScreen({ x: m.x, y: m.y });
-    ctx.fillStyle = 'rgba(13,153,255,.08)'; ctx.strokeStyle = BLUE;
+    ctx.fillStyle = 'rgba(255,61,46,.08)'; ctx.strokeStyle = BLUE;
     ctx.fillRect(a.x, a.y, m.w * z, m.h * z); ctx.strokeRect(a.x + .5, a.y + .5, m.w * z, m.h * z);
   }
   // guides
-  ctx.strokeStyle = '#ff3fa4'; ctx.lineWidth = 1;
+  ctx.strokeStyle = css('--t1') || '#4f8cff'; ctx.lineWidth = 1;  // 스냅 가이드
   for (const g of S.guides) {
     ctx.beginPath();
     if (g.v) { const sx = Math.round(g.at * z + S.view.x) + .5; ctx.moveTo(sx, 0); ctx.lineTo(sx, VH); }
@@ -396,7 +398,7 @@ function drawOverlays() {
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.strokeRect(a.x, a.y, w, h);
     ctx.fillStyle = '#fff';
     cropHandles().forEach(p => ctx.fillRect(p.x - 4, p.y - 4, 8, 8));
-    ctx.font = "600 11px 'JetBrains Mono', monospace"; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.font = "600 11px 'IBM Plex Sans KR', sans-serif"; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
     ctx.fillText(`${Math.round(r.w)} × ${Math.round(r.h)}`, a.x + 6, a.y + h + 8);
   }
 }
@@ -1536,3 +1538,5 @@ function init() {
   }
 }
 init();
+
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => draw());
