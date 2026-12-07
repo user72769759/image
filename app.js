@@ -83,6 +83,10 @@ const IC = {
   tl: '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 10h10M4 14h16M4 18h10"/></svg>',
   tc: '<svg viewBox="0 0 24 24"><path d="M4 6h16M7 10h10M4 14h16M7 18h10"/></svg>',
   tr: '<svg viewBox="0 0 24 24"><path d="M4 6h16M10 10h10M4 14h16M10 18h10"/></svg>',
+  up: '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
+  down: '<svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg>',
+  dup: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
   link: '<svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></svg>',
 };
 
@@ -143,7 +147,7 @@ function distSeg(p, a, b) {
 }
 function hit(L, p) {
   if (!L.visible || L.locked) return false;
-  const lp = toLocal(L, p), tol = 4 / S.view.zoom;
+  const lp = toLocal(L, p), tol = (COARSE ? 10 : 4) / S.view.zoom;
   if (L.flipX) lp.x = -lp.x;
   if (L.flipY) lp.y = -lp.y;
   const hw = L.w / 2, hh = L.h / 2;
@@ -304,8 +308,7 @@ const toDoc = p => ({ x: (p.x - S.view.x) / S.view.zoom, y: (p.y - S.view.y) / S
 function render() {
   const { zoom, x, y } = S.view, D = S.doc;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  BLUE = css('--acc') || BLUE;
-  ctx.fillStyle = css('--well') || '#0c0d0e'; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = THEME.well; ctx.fillRect(0, 0, cv.width, cv.height);
   // artboard shadow
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 24 * dpr; ctx.fillStyle = '#000';
@@ -325,6 +328,16 @@ function render() {
 
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 let BLUE = css('--acc') || '#ff3d2e';  // 선택·핸들 색 = music 신호 빨강
+const THEME = {};
+function refreshTheme() {
+  const cs = getComputedStyle(document.documentElement), g = n => cs.getPropertyValue(n).trim();
+  THEME.well = g('--well') || '#0c0d0e'; THEME.mute = g('--mute') || '#8e8f95'; THEME.guide = g('--t1') || '#4f8cff';
+  BLUE = g('--acc') || '#ff3d2e';
+  if (S.doc) draw();
+}
+refreshTheme();
+const COARSE = matchMedia('(pointer: coarse)').matches;  // 터치 화면이면 핸들을 크게
+const HS = COARSE ? 14 : 6;
 const HANDLES = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]];
 function handlesFor(L) {
   const hs = L.type === 'text' ? HANDLES.filter(([a, b]) => a && b) : HANDLES;
@@ -341,14 +354,14 @@ function outline(L, color = BLUE, wdt = 1) {
   ctx.beginPath(); cs.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath();
   ctx.strokeStyle = color; ctx.lineWidth = wdt; ctx.stroke();
 }
-function square(p, s = 7) {
+function square(p, s = COARSE ? 11 : 7) {
   ctx.fillStyle = '#fff'; ctx.strokeStyle = BLUE; ctx.lineWidth = 1;
   ctx.fillRect(p.x - s / 2, p.y - s / 2, s, s); ctx.strokeRect(p.x - s / 2 + .5, p.y - s / 2 + .5, s - 1, s - 1);
 }
 function drawOverlays() {
   const D = S.doc, z = S.view.zoom;
   // artboard label
-  ctx.font = "500 11px 'IBM Plex Sans KR', sans-serif"; ctx.fillStyle = css('--mute'); ctx.textBaseline = 'bottom'; ctx.textAlign = 'left';
+  ctx.font = "500 11px 'IBM Plex Sans KR', sans-serif"; ctx.fillStyle = THEME.mute; ctx.textBaseline = 'bottom'; ctx.textAlign = 'left';
   ctx.fillText(`${D.name}  ${D.width} × ${D.height}`, S.view.x, S.view.y - 6);
 
   // hover
@@ -380,7 +393,7 @@ function drawOverlays() {
     ctx.fillRect(a.x, a.y, m.w * z, m.h * z); ctx.strokeRect(a.x + .5, a.y + .5, m.w * z, m.h * z);
   }
   // guides
-  ctx.strokeStyle = css('--t1') || '#4f8cff'; ctx.lineWidth = 1;  // 스냅 가이드
+  ctx.strokeStyle = THEME.guide; ctx.lineWidth = 1;  // 스냅 가이드
   for (const g of S.guides) {
     ctx.beginPath();
     if (g.v) { const sx = Math.round(g.at * z + S.view.x) + .5; ctx.moveTo(sx, 0); ctx.lineTo(sx, VH); }
@@ -397,7 +410,7 @@ function drawOverlays() {
     ctx.stroke();
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.strokeRect(a.x, a.y, w, h);
     ctx.fillStyle = '#fff';
-    cropHandles().forEach(p => ctx.fillRect(p.x - 4, p.y - 4, 8, 8));
+    { const q = COARSE ? 6 : 4; cropHandles().forEach(p => ctx.fillRect(p.x - q, p.y - q, q * 2, q * 2)); }
     ctx.font = "600 11px 'IBM Plex Sans KR', sans-serif"; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
     ctx.fillText(`${Math.round(r.w)} × ${Math.round(r.h)}`, a.x + 6, a.y + h + 8);
   }
@@ -423,24 +436,64 @@ function redo() { if (S.hi < S.hist.length - 1) { S.hi++; restore(S.hist[S.hi]);
 
 /* ---------------- autosave ---------------- */
 let saveTimer = 0, warnedQuota = false;
+const savedAssets = new Set();
 function usedAssets() {
   const out = {};
   for (const L of S.doc.layers) if (L.asset && S.assets[L.asset]) out[L.asset] = S.assets[L.asset];
   return out;
 }
-function autosave() {
+/* IndexedDB: 문서(작은 JSON)와 이미지(큰 dataURL)를 따로 저장 — 이미지는 한 번만 씀 */
+const IDB = (() => {
+  let dbp = null;
+  const open = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('image-editor', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('kv'); r.result.createObjectStore('assets'); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const run = async (store, mode, fn) => {
+    const db = await open();
+    return new Promise((res, rej) => {
+      const t = db.transaction(store, mode), req = fn(t.objectStore(store));
+      t.oncomplete = () => res(req && req.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+    });
+  };
+  return {
+    get: (st, k) => run(st, 'readonly', o => o.get(k)),
+    put: (st, k, v) => run(st, 'readwrite', o => o.put(v, k)),
+    keys: st => run(st, 'readonly', o => o.getAllKeys()),
+    del: (st, k) => run(st, 'readwrite', o => o.delete(k)),
+  };
+})();
+async function flushSave() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
+  try {
+    for (const [id, src] of Object.entries(usedAssets())) if (!savedAssets.has(id)) { await IDB.put('assets', id, src); savedAssets.add(id); }
+    await IDB.put('kv', 'doc', JSON.stringify(S.doc));
+  } catch (e) {
     try { localStorage.setItem('image.autosave', JSON.stringify({ doc: S.doc, assets: usedAssets() })); }
-    catch (e) {
-      try { localStorage.removeItem('image.autosave'); } catch (_) { }
-      if (!warnedQuota) { warnedQuota = true; toast('이미지가 커서 자동 저장이 안 됩니다 — 프로젝트 저장(Ctrl S)을 이용하세요'); }
+    catch (_) {
+      if (!warnedQuota) { warnedQuota = true; toast('저장 공간이 부족해 자동 저장이 안 됩니다 — 프로젝트 저장(Ctrl S)을 이용하세요'); }
     }
-  }, 700);
+  }
 }
-function loadAutosave() {
-  try { const s = localStorage.getItem('image.autosave'); return s ? JSON.parse(s) : null; } catch (e) { return null; }
+function autosave() { clearTimeout(saveTimer); saveTimer = setTimeout(flushSave, 600); }
+async function loadAutosave() {
+  try {
+    const txt = await IDB.get('kv', 'doc');
+    if (txt) {
+      const doc = JSON.parse(txt), assets = {};
+      const ids = [...new Set(doc.layers.map(l => l.asset).filter(Boolean))];
+      for (const id of ids) { const v = await IDB.get('assets', id); if (v) { assets[id] = v; savedAssets.add(id); } }
+      // 더 이상 쓰지 않는 이미지 정리
+      IDB.keys('assets').then(ks => ks.forEach(k => { if (!ids.includes(k)) IDB.del('assets', k); })).catch(() => { });
+      return { doc, assets };
+    }
+  } catch (e) { }
+  try { const s = localStorage.getItem('image.autosave'); if (s) { localStorage.removeItem('image.autosave'); return JSON.parse(s); } } catch (e) { }
+  return null;
 }
+addEventListener('pagehide', () => { if (saveTimer) flushSave(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && saveTimer) flushSave(); });
 
 /* ---------------- images ---------------- */
 const loadImg = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
@@ -626,7 +679,7 @@ function resize() {
   render();
 }
 function zoomFit() {
-  const D = S.doc, pad = 60;
+  const D = S.doc, pad = VW < 600 ? 20 : 60;
   const z = Math.min((VW - pad * 2) / D.width, (VH - pad * 2) / D.height, 4);
   S.view.zoom = Math.max(.01, z);
   S.view.x = (VW - D.width * S.view.zoom) / 2; S.view.y = (VH - D.height * S.view.zoom) / 2;
@@ -638,6 +691,25 @@ function zoomAt(z, sp = { x: VW / 2, y: VH / 2 }) {
   updateStatus(); draw();
 }
 const ZSTEPS = [.01, .02, .03, .05, .0625, .083, .125, .167, .25, .333, .5, .667, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
+function zoomSel() {
+  const ls = sel(), D = S.doc;
+  const b = ls.length ? unionBox(ls) : { x: 0, y: 0, x2: D.width, y2: D.height };
+  const w = Math.max(1, b.x2 - b.x), h = Math.max(1, b.y2 - b.y), pad = VW < 600 ? 24 : 80;
+  const z = clamp(Math.min((VW - pad * 2) / w, (VH - pad * 2) / h), .01, 16);
+  S.view.zoom = z; S.view.x = VW / 2 - (b.x + w / 2) * z; S.view.y = VH / 2 - (b.y + h / 2) * z;
+  updateStatus(); draw();
+}
+function togglePanel(which) {
+  const el = $('#' + which), open = !el.classList.contains('open');
+  closePanels(); el.classList.toggle('open', open);
+  if (open && which === 'right') { propsKey = ''; renderProps(); }
+  syncPanelBtns();
+}
+function closePanels() { $('#left').classList.remove('open'); $('#right').classList.remove('open'); syncPanelBtns(); }
+function syncPanelBtns() {
+  $('#tg-left').classList.toggle('on', $('#left').classList.contains('open'));
+  $('#tg-right').classList.toggle('on', $('#right').classList.contains('open'));
+}
 const zoomIn = () => zoomAt(ZSTEPS.find(s => s > S.view.zoom * 1.001) || 64);
 const zoomOut = () => zoomAt([...ZSTEPS].reverse().find(s => s < S.view.zoom / 1.001) || .01);
 
@@ -787,13 +859,13 @@ function snapMove(box, dx, dy) {
 }
 function handleAt(L, sp) {
   const rh = rotHandle(L);
-  if (Math.hypot(sp.x - rh.x, sp.y - rh.y) < 8) return 'rot';
-  for (const h of handlesFor(L)) if (Math.abs(sp.x - h.x) < 6 && Math.abs(sp.y - h.y) < 6) return [h.hx, h.hy];
+  if (Math.hypot(sp.x - rh.x, sp.y - rh.y) < HS + 3) return 'rot';
+  for (const h of handlesFor(L)) if (Math.abs(sp.x - h.x) < HS && Math.abs(sp.y - h.y) < HS) return [h.hx, h.hy];
   // 모서리 바깥쪽 가까이 = 회전 (Figma 방식)
   for (const h of handlesFor(L)) {
     if (!h.hx || !h.hy) continue;
     const d = Math.hypot(sp.x - h.x, sp.y - h.y);
-    if (d >= 6 && d < 18 && !hit(L, toDoc(sp))) return 'rot';
+    if (d >= HS && d < HS + 12 && !hit(L, toDoc(sp))) return 'rot';
   }
   return null;
 }
@@ -821,6 +893,62 @@ function doResize(d, p, e) {
 
 /* ---------------- pointer ---------------- */
 const screenPt = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+
+/* 터치: 두 손가락 = 확대·이동, 길게 누르기 = 메뉴 */
+const touches = new Map();
+let pinch = null, lpTimer = 0, lastCtx = 0;
+function cancelDrag() {
+  const d = S.drag; if (!d) return;
+  S.drag = null; S.marquee = null; S.guides = [];
+  if (d.kind === 'pan') return;
+  if (d.kind.startsWith('crop')) { if (d.o) S.crop = d.o; return; }
+  restore(S.hist[S.hi]);
+}
+cv.addEventListener('pointerdown', e => {
+  if (innerWidth <= 720) closePanels();
+  if (e.pointerType !== 'touch') return;
+  const sp = screenPt(e);
+  touches.set(e.pointerId, { start: sp, cur: sp });
+  clearTimeout(lpTimer);
+  if (touches.size === 1) {
+    lpTimer = setTimeout(() => {
+      if (touches.size !== 1 || S.editing || !['select', 'hand'].includes(S.tool)) return;
+      if (S.drag && S.drag.moved) return;
+      cancelDrag();
+      cv.dispatchEvent(new MouseEvent('contextmenu', { clientX: e.clientX, clientY: e.clientY, bubbles: true, cancelable: true }));
+    }, 550);
+  }
+  if (touches.size >= 2) {
+    e.stopImmediatePropagation();
+    if (touches.size === 2) {
+      cancelDrag();
+      const [a, b] = [...touches.values()].map(t => t.cur);
+      pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, z0: S.view.zoom, vx: S.view.x, vy: S.view.y };
+      draw();
+    }
+  }
+});
+window.addEventListener('pointermove', e => {
+  const t = touches.get(e.pointerId); if (!t) return;
+  t.cur = screenPt(e);
+  if (Math.hypot(t.cur.x - t.start.x, t.cur.y - t.start.y) > 8) clearTimeout(lpTimer);
+  if (!pinch) return;
+  e.stopImmediatePropagation();
+  if (touches.size < 2) return;
+  const [a, b] = [...touches.values()].map(t => t.cur);
+  const d = Math.hypot(a.x - b.x, a.y - b.y), m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const z = clamp(pinch.z0 * d / pinch.d0, .01, 64);
+  const dp = { x: (pinch.m0.x - pinch.vx) / pinch.z0, y: (pinch.m0.y - pinch.vy) / pinch.z0 };
+  S.view.zoom = z; S.view.x = m.x - dp.x * z; S.view.y = m.y - dp.y * z;
+  updateStatus(); draw();
+});
+const endTouch = e => {
+  if (!touches.has(e.pointerId)) return;
+  touches.delete(e.pointerId); clearTimeout(lpTimer);
+  if (pinch) { e.stopImmediatePropagation(); if (!touches.size) pinch = null; }
+};
+window.addEventListener('pointerup', endTouch);
+window.addEventListener('pointercancel', e => { endTouch(e); if (S.drag) { cancelDrag(); draw(); } });
 
 cv.addEventListener('pointerdown', e => {
   hideCtx(); closeMenus();
@@ -887,7 +1015,7 @@ cv.addEventListener('pointerdown', e => {
     case 'crop': {
       const r = S.crop;
       if (r) {
-        const hnd = cropHandles().find(h => Math.abs(sp.x - h.x) < 8 && Math.abs(sp.y - h.y) < 8);
+        const hnd = cropHandles().find(h => Math.abs(sp.x - h.x) < HS + 2 && Math.abs(sp.y - h.y) < HS + 2);
         if (hnd) { S.drag = { kind: 'cropResize', h: [hnd.hx, hnd.hy], o: { ...r } }; return; }
         if (p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h) { S.drag = { kind: 'cropMove', start: p, o: { ...r } }; return; }
       }
@@ -914,7 +1042,7 @@ window.addEventListener('pointermove', e => {
       if (id !== S.hover) { S.hover = id; draw(); }
       setCursor(cur);
     } else if (S.tool === 'crop' && S.crop) {
-      const hnd = cropHandles().find(h => Math.abs(sp.x - h.x) < 8 && Math.abs(sp.y - h.y) < 8);
+      const hnd = cropHandles().find(h => Math.abs(sp.x - h.x) < HS + 2 && Math.abs(sp.y - h.y) < HS + 2);
       const r = S.crop;
       setCursor(hnd ? resizeCursor(hnd.hx, hnd.hy, 0) : (p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h) ? 'move' : 'crosshair');
     }
@@ -928,6 +1056,8 @@ window.addEventListener('pointermove', e => {
       if (!d.moved && Math.hypot(dx, dy) * S.view.zoom < 3) return;
       if (e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
       [dx, dy] = snapMove(d.box, dx, dy);
+      if (!S.guides.some(g => g.v)) dx = Math.round(d.box.x + dx) - d.box.x;
+      if (!S.guides.some(g => !g.v)) dy = Math.round(d.box.y + dy) - d.box.y;
       for (const o of d.orig) { const l = getL(o.id); if (l) { l.x = o.x + dx; l.y = o.y + dy; } }
       d.moved = true; break;
     }
@@ -943,6 +1073,7 @@ window.addEventListener('pointermove', e => {
       if (e.shiftKey) { const m = Math.max(Math.abs(w), Math.abs(h)); w = Math.sign(w || 1) * m; h = Math.sign(h || 1) * m; }
       if (e.altKey) { L.x = d.start.x - Math.abs(w); L.y = d.start.y - Math.abs(h); L.w = Math.abs(w) * 2; L.h = Math.abs(h) * 2; }
       else { L.x = Math.min(d.start.x, d.start.x + w); L.y = Math.min(d.start.y, d.start.y + h); L.w = Math.abs(w); L.h = Math.abs(h); }
+      L.x = Math.round(L.x); L.y = Math.round(L.y); L.w = Math.round(L.w); L.h = Math.round(L.h);
       L.w = Math.max(1, L.w); L.h = Math.max(1, L.h); break;
     }
     case 'line': {
@@ -987,7 +1118,7 @@ window.addEventListener('pointermove', e => {
       S.crop = { x: l, y: t, w: rr - l, h: b - t }; break;
     }
   }
-  syncProps(); draw();
+  scheduleSync(); draw();
 });
 
 window.addEventListener('pointerup', e => {
@@ -1073,7 +1204,7 @@ function finishTextEdit() {
   if (S.tool === 'text') setTool('select');
   commit();
 }
-ta.addEventListener('input', () => { const L = getL(S.editing); if (!L) return; L.text = ta.value; fitText(L); positionEditor(); syncProps(); draw(); });
+ta.addEventListener('input', () => { const L = getL(S.editing); if (!L) return; L.text = ta.value; fitText(L); positionEditor(); scheduleSync(); draw(); });
 ta.addEventListener('keydown', e => {
   e.stopPropagation();
   if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); finishTextEdit(); }
@@ -1081,6 +1212,7 @@ ta.addEventListener('keydown', e => {
 ta.addEventListener('blur', () => setTimeout(() => { if (S.editing && document.activeElement !== ta) finishTextEdit(); }, 0));
 
 /* ---------------- keyboard ---------------- */
+let nudgeT = 0;
 const typing = t => t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
 window.addEventListener('keydown', e => {
   if (typing(e.target) || $('dialog[open]')) return;
@@ -1101,11 +1233,14 @@ window.addEventListener('keydown', e => {
   if (e.altKey) return;
   if (e.shiftKey && k === 'h') { flip('flipX'); return; }
   if (e.shiftKey && k === 'v') { flip('flipY'); return; }
+  if (e.shiftKey && e.code === 'Digit2') { zoomSel(); return; }
+  if (e.shiftKey && e.code === 'Digit1') { zoomFit(); return; }
   if (TOOL_KEYS[k]) { setTool(TOOL_KEYS[k]); return; }
   if (S.tool === 'brush' && (k === '[' || k === ']')) { S.brushSize = clamp(S.brushSize + (k === ']' ? 2 : -2), 1, 400); syncOptions(); return; }
   switch (e.key) {
     case 'Delete': case 'Backspace': e.preventDefault(); del(); break;
     case 'Escape':
+      if (S.drag) { cancelDrag(); draw(); break; }
       if (S.tool === 'crop') cropCancel(); else if (S.sel.length) { S.sel = []; updateUI(); } else setTool('select');
       break;
     case 'Enter':
@@ -1116,7 +1251,8 @@ window.addEventListener('keydown', e => {
       if (!S.sel.length) return; e.preventDefault();
       const n = e.shiftKey ? 10 : 1;
       const dx = e.key === 'ArrowLeft' ? -n : e.key === 'ArrowRight' ? n : 0, dy = e.key === 'ArrowUp' ? -n : e.key === 'ArrowDown' ? n : 0;
-      sel().forEach(L => { if (!L.locked) { L.x += dx; L.y += dy; } }); commit(); break;
+      sel().forEach(L => { if (!L.locked) { L.x += dx; L.y += dy; } });
+      clearTimeout(nudgeT); nudgeT = setTimeout(commit, 350); scheduleSync(); draw(); break;
     }
   }
 });
@@ -1155,6 +1291,8 @@ const ctxEl = $('#ctxmenu');
 function hideCtx() { ctxEl.classList.remove('on'); }
 cv.addEventListener('contextmenu', e => {
   e.preventDefault();
+  if (Date.now() - lastCtx < 700) return;
+  lastCtx = Date.now();
   if (S.editing) finishTextEdit();
   const sp = screenPt(e), L = topHit(toDoc(sp));
   if (L && !S.sel.includes(L.id)) { S.sel = [L.id]; updateUI(); }
@@ -1180,6 +1318,9 @@ const A = {
   front, forward, backward, back, flipX: () => flip('flipX'), flipY: () => flip('flipY'),
   imageSize: () => openSize('image'), canvasSize: () => openSize('canvas'), cropTool: () => setTool('crop'), cropApply, cropCancel,
   fitToSel, zoomFit, zoom100: () => zoomAt(1), zoomIn, zoomOut,
+  zoomSel, toggleLeft: () => togglePanel('left'), toggleRight: () => togglePanel('right'), closePanels,
+  toggleLock: () => { const ls = sel(); if (!ls.length) return; const v = !ls[0].locked; ls.forEach(l => l.locked = v); commit(); toast(v ? '잠금' : '잠금 해제'); },
+  toggleVis: () => { const ls = sel(); if (!ls.length) return; const v = !ls[0].visible; ls.forEach(l => l.visible = v); commit(); },
   toggleSnap: () => { S.snap = !S.snap; syncOptions(); toast(S.snap ? '스냅 켜짐' : '스냅 꺼짐'); },
   imgNatural: () => imageFit('natural'), imgContain: () => imageFit('contain'), imgCover: () => imageFit('cover'), resetFilters,
   al: () => align('l'), ac: () => align('c'), ar: () => align('r'), at: () => align('t'), am: () => align('m'), ab: () => align('b'),
@@ -1193,11 +1334,14 @@ document.addEventListener('click', e => {
   if (b) { closeMenus(); hideCtx(); A[b.dataset.action]?.(b); return; }
   const mb = e.target.closest('.mbtn');
   if (mb) { const m = mb.parentElement, was = m.classList.contains('open'); closeMenus(); if (!was) m.classList.add('open'); return; }
-  if (!e.target.closest('.dropdown')) { closeMenus(); hideCtx(); }
+  if (!e.target.closest('.dropdown') && Date.now() - lastCtx > 700) { closeMenus(); hideCtx(); }
 });
 $$('.mbtn').forEach(b => b.addEventListener('mouseenter', () => {
   if ($('.menu.open') && !b.parentElement.classList.contains('open')) { closeMenus(); b.parentElement.classList.add('open'); }
 }));
+/* 모바일: 메뉴 다섯 개를 ☰ 하나로 */
+$('#mmenu-dd').innerHTML = $$('.menus .menu:not(.mmenu)').map(m =>
+  `<div class="dd-head">${m.querySelector('.mbtn').textContent}</div>` + m.querySelector('.dropdown').innerHTML).join('');
 function closeMenus() { $$('.menu.open').forEach(m => m.classList.remove('open')); }
 $$('#tools [data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
 
@@ -1282,7 +1426,7 @@ const F = {
 let propsKey = '';
 function renderProps() {
   const ls = sel(), L = ls[0], D = S.doc;
-  const key = ls.length ? ls.map(l => l.id + l.type).join() : 'doc';
+  const key = ls.length ? ls.map(l => l.id + l.type + (l.locked ? 'L' : '') + (l.visible ? '' : 'H')).join() : 'doc';
   if (key === propsKey && $('#props').children.length) { syncProps(); return; }
   propsKey = key;
   let h = '';
@@ -1301,7 +1445,13 @@ function renderProps() {
   } else {
     const types = new Set(ls.map(l => l.type)), one = ls.length === 1;
     const has = t => types.has(t), only = (...t) => [...types].every(x => t.includes(x));
-    h += `<div class="sec-title">${one ? esc(L.name) : `${ls.length}개 레이어`}<span class="tag">${one ? TYPE_NAME[L.type] : 'mixed'}</span></div>`;
+    h += `<div class="sec-title"><span class="nm">${one ? esc(L.name) : `${ls.length}개 레이어`}</span><span class="tag">${one ? TYPE_NAME[L.type] : ''}</span>
+      <div class="qa">
+        <button data-action="forward" title="앞으로 (Ctrl ])">${IC.up}</button><button data-action="backward" title="뒤로 (Ctrl [)">${IC.down}</button>
+        <button data-action="toggleVis" title="보이기/숨기기">${L.visible ? IC.eye : IC.eyeOff}</button>
+        <button data-action="toggleLock" title="잠금">${L.locked ? IC.lock : IC.unlock}</button>
+        <button data-action="dup" title="복제 (Ctrl D)">${IC.dup}</button><button data-action="del" class="danger" title="삭제 (Del)">${IC.trash}</button>
+      </div></div>`;
     h += `<div class="sec"><div class="iconbtns">
       <button data-action="al" title="왼쪽 정렬">${IC.al}</button><button data-action="ac" title="가로 가운데">${IC.ac}</button><button data-action="ar" title="오른쪽 정렬">${IC.ar}</button>
       <button data-action="at" title="위쪽 정렬">${IC.at}</button><button data-action="am" title="세로 가운데">${IC.am}</button><button data-action="ab" title="아래쪽 정렬">${IC.ab}</button>
@@ -1356,6 +1506,8 @@ function renderProps() {
   $('#props').innerHTML = h;
   syncProps();
 }
+let syncRaf = 0;
+const scheduleSync = () => { if (!syncRaf) syncRaf = requestAnimationFrame(() => { syncRaf = 0; syncProps(); }); };
 function syncProps() {
   const L = sel()[0];
   const ip = $('#imgpct'); if (ip && L && L.nw) ip.textContent = Math.round(L.w / L.nw * 100) + '%';
@@ -1449,13 +1601,23 @@ props.addEventListener('pointerdown', e => {
 props.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.target.blur(); });
 
 /* ---------------- layers panel ---------------- */
+const thumbs = new Map();
+function thumbFor(id) {
+  if (thumbs.has(id)) return thumbs.get(id);
+  const img = images.get(id); if (!img) return '';
+  const c = document.createElement('canvas'); c.width = c.height = 40;
+  const s = Math.max(40 / img.naturalWidth, 40 / img.naturalHeight), w = img.naturalWidth * s, h = img.naturalHeight * s;
+  c.getContext('2d').drawImage(img, (40 - w) / 2, (40 - h) / 2, w, h);
+  const u = c.toDataURL('image/jpeg', .7); thumbs.set(id, u); return u;
+}
 function renderLayers() {
   const ul = $('#layers'), ls = [...S.doc.layers].reverse();
   $('#layercount').textContent = S.doc.layers.length || '';
   if (!ls.length) { ul.innerHTML = '<li class="empty">레이어가 없습니다.<br>왼쪽 도구로 그리거나 이미지를 가져오세요.</li>'; return; }
   if (ul.querySelector('input')) return;
   ul.innerHTML = ls.map(L => {
-    const thumb = L.type === 'image' && S.assets[L.asset] ? `<img class="thumb" src="${S.assets[L.asset]}" alt="">` : `<span class="ic">${IC[L.type]}</span>`;
+    const tu = L.type === 'image' ? thumbFor(L.asset) : '';
+    const thumb = tu ? `<img class="thumb" src="${tu}" alt="">` : `<span class="ic">${IC[L.type]}</span>`;
     return `<li data-id="${L.id}" draggable="true" class="${S.sel.includes(L.id) ? 'sel' : ''} ${L.visible ? '' : 'hidden'}">
       ${thumb}<span class="nm">${esc(L.name)}</span>
       <button class="la ${L.locked ? 'active' : ''}" data-lact="lock" title="잠금">${L.locked ? IC.lock : IC.unlock}</button>
@@ -1511,11 +1673,13 @@ function updateStatus() {
   $('#st-zoom').textContent = Math.round(S.view.zoom * 100) + '%';
   $('#st-size').textContent = `${D.width} × ${D.height}px`;
   $('#docsize').textContent = `${D.width} × ${D.height}`;
-  $('#st-tool').textContent = TOOL_INFO[S.tool][0] + ' — ' + TOOL_INFO[S.tool][1];
+  const n = S.sel.length;
+  $('#st-tool').textContent = TOOL_INFO[S.tool][0] + (n ? ` · ${n === 1 ? (getL(S.sel[0])?.name || '') : n + '개 선택'}` : '');
   if (document.activeElement !== $('#docname')) $('#docname').value = D.name;
 }
 function updateUI() {
   renderLayers(); renderProps(); updateStatus();
+  $('#btn-undo').disabled = S.hi <= 0; $('#btn-redo').disabled = S.hi >= S.hist.length - 1;
   $('#empty').style.display = S.doc.layers.length ? 'none' : '';
   draw();
 }
@@ -1524,13 +1688,17 @@ $('#docname').addEventListener('change', () => { if (!S.doc.name.trim()) S.doc.n
 $('#docname').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
 
 /* ---------------- init ---------------- */
-function init() {
-  const saved = loadAutosave();
+async function init() {
+  const saved = await loadAutosave();
   if (saved && saved.doc && Array.isArray(saved.doc.layers)) { S.doc = saved.doc; S.assets = saved.assets || {}; }
   else S.doc = makeDoc(1080, 1080);
   for (const id in S.assets) ensureAsset(id);
   resetHistory();
-  new ResizeObserver(() => { const first = !VW; resize(); if (first) zoomFit(); }).observe($('#viewport'));
+  new ResizeObserver(() => {
+    const first = !VW, ow = VW, oh = VH; resize();
+    if (first) zoomFit();
+    else { S.view.x += (VW - ow) / 2; S.view.y += (VH - oh) / 2; draw(); }  // 화면 크기가 바뀌어도 보던 곳 유지 (태블릿 회전 등)
+  }).observe($('#viewport'));
   resize(); zoomFit(); setTool('select'); updateUI();
   if (document.fonts) {
     FONTS.forEach(f => document.fonts.load(`600 16px "${f[0]}"`, '가A').catch(() => { }));
@@ -1539,4 +1707,5 @@ function init() {
 }
 init();
 
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => draw());
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', refreshTheme);
+new MutationObserver(refreshTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
