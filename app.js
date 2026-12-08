@@ -352,7 +352,14 @@ function drawOverlays() {
     ls.forEach(L => outline(L));
     if (ls.length > 1) {
       const b = unionBox(ls), a = toScreen({ x: b.x, y: b.y }), c = toScreen({ x: b.x2, y: b.y2 });
-      ctx.setLineDash([4, 3]); ctx.strokeStyle = BLUE; ctx.strokeRect(a.x + .5, a.y + .5, c.x - a.x, c.y - a.y); ctx.setLineDash([]);
+      ctx.strokeStyle = BLUE; ctx.lineWidth = 1; ctx.strokeRect(Math.round(a.x) + .5, Math.round(a.y) + .5, Math.round(c.x - a.x), Math.round(c.y - a.y));
+      if (S.tool === 'select' && S.drag?.kind !== 'move' && ls.some(l => !l.locked)) {
+        groupHandles().forEach(h => square(h));
+        const t = `${Math.round(b.x2 - b.x)} × ${Math.round(b.y2 - b.y)}`, px = (a.x + c.x) / 2;
+        ctx.font = "600 10px 'JetBrains Mono', monospace"; const tw = ctx.measureText(t).width + 10;
+        ctx.fillStyle = BLUE; ctx.beginPath(); ctx.roundRect(px - tw / 2, c.y + 8, tw, 17, 3); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(t, px, c.y + 16.5);
+      }
     } else if (!ls[0].locked && (S.tool === 'select') && S.drag?.kind !== 'move') {
       const L = ls[0], rh = rotHandle(L);
       ctx.beginPath(); ctx.moveTo(rh.from.x, rh.from.y); ctx.lineTo(rh.x, rh.y); ctx.strokeStyle = BLUE; ctx.stroke();
@@ -867,6 +874,39 @@ function handleAt(L, sp) {
   }
   return null;
 }
+/* ---- 여러 레이어 동시 크기 조절 ---- */
+function groupHandles() {
+  const ls = sel(); if (ls.length < 2) return [];
+  const b = unionBox(ls);
+  return HANDLES.map(([hx, hy]) => ({ hx, hy, ...toScreen({ x: b.x + (hx + 1) / 2 * (b.x2 - b.x), y: b.y + (hy + 1) / 2 * (b.y2 - b.y) }) }));
+}
+function groupHandleAt(sp) {
+  const h = groupHandles().find(h => Math.abs(sp.x - h.x) < HS && Math.abs(sp.y - h.y) < HS);
+  return h ? [h.hx, h.hy] : null;
+}
+function doGroupResize(d, p, e) {
+  const B = d.box, [hx, hy] = d.h, bw = B.x2 - B.x, bh = B.y2 - B.y;
+  // 이미지·텍스트만 있으면 기본으로 비율 유지 (Shift로 해제), 도형이 섞이면 Shift로 비율 유지
+  const keep = d.prop ? !e.shiftKey : e.shiftKey, fromC = e.altKey;
+  const ax = fromC ? (B.x + B.x2) / 2 : hx < 0 ? B.x2 : B.x, ay = fromC ? (B.y + B.y2) / 2 : hy < 0 ? B.y2 : B.y;
+  const m = fromC ? 2 : 1;
+  let sx = hx ? Math.max(1, (p.x - ax) * hx * m) / bw : 1, sy = hy ? Math.max(1, (p.y - ay) * hy * m) / bh : 1;
+  if (keep) { const s = hx && hy ? Math.max(sx, sy) : hx ? sx : sy; sx = sy = s; }
+  // 새 상자의 왼쪽 위: 반대쪽 모서리(또는 Alt면 가운데)를 고정
+  const cx = (B.x + B.x2) / 2, cy = (B.y + B.y2) / 2, nw = bw * sx, nh = bh * sy;
+  const nb = {
+    x: fromC || !hx ? cx - nw / 2 : hx > 0 ? B.x : B.x2 - nw,
+    y: fromC || !hy ? cy - nh / 2 : hy > 0 ? B.y : B.y2 - nh,
+  };
+  for (const o of d.orig) {
+    const L = getL(o.id); if (!L) continue;
+    const c = { x: o.x + o.w / 2, y: o.y + o.h / 2 };
+    const nc = { x: nb.x + (c.x - B.x) * sx, y: nb.y + (c.y - B.y) * sy };
+    if (o.type === 'text') { L.fontSize = Math.max(1, o.fontSize * Math.min(sx, sy)); fitText(L, false); }
+    else { L.w = Math.max(1, o.w * sx); L.h = Math.max(1, o.h * sy); }
+    L.x = nc.x - L.w / 2; L.y = nc.y - L.h / 2;
+  }
+}
 function doResize(d, p, e) {
   const o = d.orig, L = getL(d.id); if (!L) return;
   const [hx, hy] = d.h, th = o.rotation * DEG;
@@ -969,6 +1009,16 @@ cv.addEventListener('pointerdown', e => {
           if (h === 'rot') { const c = center(L); S.drag = { kind: 'rotate', id: L.id, c, a0: Math.atan2(p.y - c.y, p.x - c.x), r0: L.rotation }; return; }
           if (h) { S.drag = { kind: 'resize', id: L.id, h, orig: JSON.parse(JSON.stringify(L)) }; return; }
         }
+      } else if (S.sel.length > 1) {
+        const h = groupHandleAt(sp);
+        if (h) {
+          const ls = sel().filter(l => !l.locked);
+          if (ls.length) {
+            S.drag = { kind: 'gresize', h, box: unionBox(sel()), orig: JSON.parse(JSON.stringify(ls)),
+              prop: ls.every(l => l.type === 'image' || l.type === 'text') };
+            return;
+          }
+        }
       }
       const L = topHit(p);
       if (L) {
@@ -1035,6 +1085,8 @@ window.addEventListener('pointermove', e => {
       if (S.sel.length === 1 && !sel()[0].locked) {
         const L = sel()[0], h = handleAt(L, sp);
         if (h === 'rot') cur = 'grab'; else if (h) cur = resizeCursor(h[0], h[1], L.rotation);
+      } else if (S.sel.length > 1) {
+        const h = groupHandleAt(sp); if (h) cur = resizeCursor(h[0], h[1], 0);
       }
       const hv = topHit(p); const id = hv ? hv.id : null;
       if (id !== S.hover) { S.hover = id; draw(); }
@@ -1060,6 +1112,7 @@ window.addEventListener('pointermove', e => {
       d.moved = true; break;
     }
     case 'resize': doResize(d, p, e); break;
+    case 'gresize': doGroupResize(d, p, e); break;
     case 'rotate': {
       let a = d.r0 + (Math.atan2(p.y - d.c.y, p.x - d.c.x) - d.a0) / DEG;
       if (e.shiftKey) a = Math.round(a / 15) * 15;
@@ -1134,7 +1187,7 @@ window.addEventListener('pointerup', e => {
       if (d.moved || d.dupd) commit();
       else if (d.clickId && !e.shiftKey) { S.sel = [d.clickId]; updateUI(); }
       break;
-    case 'resize': case 'rotate': commit(); break;
+    case 'resize': case 'rotate': case 'gresize': commit(); break;
     case 'create':
       if (L.w < 3 && L.h < 3) { L.w = L.h = 100; L.x = d.start.x - 50; L.y = d.start.y - 50; }
       setTool('select'); commit(); break;
