@@ -27,18 +27,6 @@ const FONTS = [
 const fontStack = n => (FONTS.find(f => f[0] === n) || FONTS[0])[1];
 const WEIGHTS = [['300', 'Light'], ['400', 'Regular'], ['500', 'Medium'], ['600', 'SemiBold'], ['700', 'Bold'], ['900', 'Black']];
 
-const PRESETS = [
-  ['Instagram 정사각', 1080, 1080],
-  ['Instagram 세로', 1080, 1350],
-  ['스토리 · 릴스', 1080, 1920],
-  ['YouTube 썸네일', 1280, 720],
-  ['FHD', 1920, 1080],
-  ['4K', 3840, 2160],
-  ['A4 (300dpi)', 2480, 3508],
-  ['명함 90×50 (300dpi)', 1063, 591],
-  ['앱 아이콘', 1024, 1024],
-  ['OG / 웹 배너', 1200, 630],
-];
 
 const BLENDS = [['source-over', '표준'], ['multiply', '곱하기'], ['screen', '스크린'], ['overlay', '오버레이'], ['darken', '어둡게'], ['lighten', '밝게'],
   ['color-dodge', '색상 닷지'], ['color-burn', '색상 번'], ['hard-light', '하드 라이트'], ['soft-light', '소프트 라이트'], ['difference', '차이'],
@@ -106,9 +94,11 @@ const images = new Map();
 const getL = id => S.doc.layers.find(l => l.id === id);
 const sel = () => S.sel.map(getL).filter(Boolean);
 
-function makeDoc(w, h, bg = '#ffffff', name = '제목 없음', transparent = false) {
-  return { name, width: w, height: h, background: bg, transparent, layers: [] };
+function makeDoc(name = '제목 없음', bg = '#ffffff', transparent = true) {
+  return { name, background: bg, transparent, layers: [] };
 }
+/* 보이는 모든 레이어를 감싸는 영역 (없으면 null) */
+function contentBox(ls = S.doc.layers.filter(l => l.visible)) { return ls.length ? unionBox(ls) : null; }
 function defaultFilters() {
   return { brightness: 100, contrast: 100, saturate: 100, hue: 0, blur: 0, grayscale: 0, sepia: 0, invert: 0 };
 }
@@ -259,7 +249,8 @@ function drawLayer(c, L, k) {
           c.clip();
         }
         c.filter = filterStr(L.filters, k);
-        c.drawImage(img, x, y, w, h);
+        if (L.crop) c.drawImage(img, L.crop.sx, L.crop.sy, L.crop.sw, L.crop.sh, x, y, w, h);
+        else c.drawImage(img, x, y, w, h);
         c.filter = 'none';
         if (L.strokeOn && L.strokeWidth > 0) {
           c.shadowColor = 'transparent'; c.beginPath(); c.roundRect(x, y, w, h, Math.min(L.radius || 0, w / 2, h / 2));
@@ -309,18 +300,10 @@ function render() {
   const { zoom, x, y } = S.view, D = S.doc;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = THEME.well; ctx.fillRect(0, 0, cv.width, cv.height);
-  // artboard shadow
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 24 * dpr; ctx.fillStyle = '#000';
-  ctx.fillRect(x, y, D.width * zoom, D.height * zoom); ctx.restore();
-  if (D.transparent) { ctx.save(); ctx.translate(x, y); ctx.fillStyle = checker(ctx); ctx.fillRect(0, 0, D.width * zoom, D.height * zoom); ctx.restore(); }
-  else { ctx.fillStyle = D.background; ctx.fillRect(x, y, D.width * zoom, D.height * zoom); }
   // layers
   ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * x, dpr * y);
-  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, D.width, D.height); ctx.clip();
   const k = zoom * dpr;
   for (const L of D.layers) drawLayer(ctx, L, k);
-  ctx.restore();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   drawOverlays();
   if (S.editing) positionEditor();
@@ -360,9 +343,6 @@ function square(p, s = COARSE ? 11 : 7) {
 }
 function drawOverlays() {
   const D = S.doc, z = S.view.zoom;
-  // artboard label
-  ctx.font = "500 11px 'IBM Plex Sans KR', sans-serif"; ctx.fillStyle = THEME.mute; ctx.textBaseline = 'bottom'; ctx.textAlign = 'left';
-  ctx.fillText(`${D.name}  ${D.width} × ${D.height}`, S.view.x, S.view.y - 6);
 
   // hover
   if (S.hover && !S.sel.includes(S.hover) && !S.drag) { const L = getL(S.hover); if (L) outline(L, BLUE, 1.5); }
@@ -502,23 +482,19 @@ async function ensureAsset(id) {
   if (images.has(id) || !S.assets[id]) return;
   try { images.set(id, await loadImg(S.assets[id])); draw(); renderLayers(); } catch (e) { }
 }
-async function addImageSrc(src, name, mode = 'place', at = null) {
+async function addImageSrc(src, name, at) {
   let img;
-  try { img = await loadImg(src); } catch (e) { toast('이미지를 열 수 없습니다'); return; }
+  try { img = await loadImg(src); } catch (e) { toast('이미지를 열 수 없습니다'); return null; }
   const id = uid(); S.assets[id] = src; images.set(id, img);
   const nw = img.naturalWidth, nh = img.naturalHeight;
-  if (mode === 'open') { S.doc = makeDoc(nw, nh, '#ffffff', name || '이미지'); S.sel = []; }
-  const D = S.doc;
-  const s = mode === 'open' ? 1 : Math.min(1, D.width / nw, D.height / nh);
-  const w = nw * s, h = nh * s;
-  const c = at || { x: D.width / 2, y: D.height / 2 };
-  const L = Object.assign(baseLayer('image', c.x - w / 2, c.y - h / 2, w, h), {
+  const c = at || viewCenter();
+  const L = Object.assign(baseLayer('image', Math.round(c.x - nw / 2), Math.round(c.y - nh / 2), nw, nh), {
     name: (name || '이미지').slice(0, 40), asset: id, nw, nh, filters: defaultFilters(), fillOn: false,
   });
-  D.layers.push(L); S.sel = [L.id];
-  if (mode === 'open') { setTool('select'); resetHistory(); zoomFit(); autosave(); updateUI(); }
-  else commit();
+  S.doc.layers.push(L);
+  return L;
 }
+const viewCenter = () => toDoc({ x: VW / 2, y: VH / 2 });
 async function handleFiles(files, at) {
   files = [...files];
   for (const f of files) {
@@ -526,13 +502,25 @@ async function handleFiles(files, at) {
   }
   const imgs = files.filter(f => f.type.startsWith('image/'));
   if (!imgs.length) { toast('지원하지 않는 파일입니다'); return; }
-  let first = true;
+  const added = [];
   for (const f of imgs) {
-    const src = await readFile(f), name = f.name.replace(/\.[^.]+$/, '');
-    const mode = first && S.doc.layers.length === 0 ? 'open' : 'place';
-    await addImageSrc(src, name, mode, mode === 'place' ? at : null);
-    first = false;
+    const L = await addImageSrc(await readFile(f), f.name.replace(/\.[^.]+$/, ''), at);
+    if (L) added.push(L);
   }
+  if (!added.length) return;
+  // 여러 장이면 겹치지 않게 가로로 나란히 (가운데 기준)
+  if (added.length > 1) {
+    const gap = 40, total = added.reduce((t, L) => t + L.w, 0) + gap * (added.length - 1);
+    const c = at || viewCenter(); let x = Math.round(c.x - total / 2);
+    for (const L of added) { L.x = x; L.y = Math.round(c.y - L.h / 2); x += L.w + gap; }
+  }
+  S.sel = added.map(L => L.id);
+  if (S.tool !== 'select') setTool('select');
+  commit();
+  // 새로 넣은 이미지가 화면 밖으로 넘치면 전부 보이게
+  const b = unionBox(added), a = toScreen({ x: b.x, y: b.y }), z = toScreen({ x: b.x2, y: b.y2 });
+  if (a.x < 0 || a.y < 0 || z.x > VW || z.y > VH) zoomSel();
+  toast(added.length > 1 ? `이미지 ${added.length}장을 가져왔습니다` : `${added[0].name} · ${added[0].nw} × ${added[0].nh}`);
 }
 
 /* ---------------- project io ---------------- */
@@ -579,7 +567,8 @@ function exportSpec() {
     return { scale, area: { x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y }, opts: { only: [...S.sel], bg: EX.fmt === 'jpeg' ? '#ffffff' : null } };
   }
   const bg = !D.transparent ? D.background : (EX.fmt === 'jpeg' ? '#ffffff' : null);
-  return { scale, area: { x: 0, y: 0, w: D.width, h: D.height }, opts: { bg } };
+  const b = contentBox() || { x: 0, y: 0, x2: 1, y2: 1 };
+  return { scale, area: { x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y }, opts: { bg } };
 }
 function updateExport() {
   $$('#ex-fmt button').forEach(b => b.classList.toggle('on', b.dataset.fmt === EX.fmt));
@@ -593,8 +582,10 @@ function updateExport() {
 }
 function openExport() {
   if (S.editing) finishTextEdit();
+  if (!contentBox()) { toast('내보낼 레이어가 없습니다'); return; }
   const has = S.sel.length > 0;
   $('#ex-scope-sel').disabled = !has;
+  $('#ex-transparent').checked = !!S.doc.transparent; $('#ex-bg').value = S.doc.background || '#ffffff';
   if (!has) $('input[name=exscope][value=doc]').checked = true;
   $('#ex-name').value = S.doc.name;
   updateExport();
@@ -609,66 +600,83 @@ function doExport() {
     'image/' + EX.fmt, +$('#ex-q').value);
 }
 
-/* ---------------- image / canvas size ---------------- */
-const SZ = { mode: 'image', link: true, ax: .5, ay: .5 };
-function openSize(mode) {
+/* ---------------- 크기 조정 ---------------- */
+const SZ = { link: true, box: null, targets: [] };
+function openSize() {
   if (S.editing) finishTextEdit();
-  SZ.mode = mode; $('#sz-w').value = S.doc.width; $('#sz-h').value = S.doc.height;
-  SZ.link = mode === 'image'; SZ.ax = .5; SZ.ay = .5;
+  SZ.targets = S.sel.length ? sel() : S.doc.layers.filter(l => l.visible);
+  if (!SZ.targets.length) { toast('크기를 바꿀 레이어가 없습니다'); return; }
+  const b = unionBox(SZ.targets); SZ.box = { x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y };
+  $('#sz-w').value = Math.round(SZ.box.w); $('#sz-h').value = Math.round(SZ.box.h); SZ.link = true;
   updateSizeDlg(); $('#dlg-size').showModal();
 }
 function updateSizeDlg() {
-  $$('[data-szmode]').forEach(b => b.classList.toggle('on', b.dataset.szmode === SZ.mode));
   $('#sz-link').classList.toggle('on', SZ.link);
-  $('#sz-hint').textContent = SZ.mode === 'image'
-    ? '문서 전체를 새 크기로 늘리거나 줄입니다. 모든 레이어가 함께 크기 조정됩니다.'
-    : '그림은 그대로 두고 아트보드(캔버스)만 넓히거나 잘라냅니다. 기준점 방향으로 고정됩니다.';
-  $('#sz-styles-row').style.display = SZ.mode === 'image' ? '' : 'none';
-  $('#sz-anchor-row').style.display = SZ.mode === 'canvas' ? '' : 'none';
-  $('#sz-anchor').innerHTML = [0, .5, 1].flatMap(ay => [0, .5, 1].map(ax =>
-    `<button type="button" data-ax="${ax}" data-ay="${ay}" class="${ax === SZ.ax && ay === SZ.ay ? 'on' : ''}"></button>`)).join('');
-  $('#sz-info').textContent = `현재 ${S.doc.width} × ${S.doc.height} px → ${$('#sz-w').value || '?'} × ${$('#sz-h').value || '?'} px`;
+  $('#sz-hint').textContent = S.sel.length
+    ? `선택한 레이어 ${SZ.targets.length}개를 함께 늘리거나 줄입니다.`
+    : '선택한 레이어가 없어서 캔버스의 모든 레이어를 함께 늘리거나 줄입니다.';
+  $('#sz-info').textContent = `현재 ${Math.round(SZ.box.w)} × ${Math.round(SZ.box.h)} px → ${$('#sz-w').value || '?'} × ${$('#sz-h').value || '?'} px`;
 }
 function applySize() {
-  const nw = Math.max(1, Math.round(+$('#sz-w').value || 0)), nh = Math.max(1, Math.round(+$('#sz-h').value || 0));
-  const D = S.doc, W = D.width, H = D.height;
-  if (!nw || !nh || (nw === W && nh === H)) return;
-  if (SZ.mode === 'image') {
-    const sx = nw / W, sy = nh / H, sa = (sx + sy) / 2, styles = $('#sz-styles').checked;
-    for (const L of D.layers) {
-      if (L.type === 'text') {
-        const c = { x: (L.x + L.w / 2) * sx, y: (L.y + L.h / 2) * sy };
-        L.fontSize *= sa; fitText(L, false); L.x = c.x - L.w / 2; L.y = c.y - L.h / 2;
-      } else { L.x *= sx; L.y *= sy; L.w *= sx; L.h *= sy; }
-      if (styles) {
-        L.strokeWidth *= sa; L.radius *= sa;
-        if (L.shadow) { L.shadow.x *= sa; L.shadow.y *= sa; L.shadow.blur *= sa; }
-        if (L.filters) L.filters.blur *= sa;
-      }
+  const nw = Math.max(1, +$('#sz-w').value || 0), nh = Math.max(1, +$('#sz-h').value || 0), B = SZ.box;
+  if (!B || !nw || !nh || (Math.round(nw) === Math.round(B.w) && Math.round(nh) === Math.round(B.h))) return;
+  const sx = nw / B.w, sy = nh / B.h, sa = (sx + sy) / 2, styles = $('#sz-styles').checked;
+  for (const L of SZ.targets) {
+    const c = center(L), nc = { x: B.x + (c.x - B.x) * sx, y: B.y + (c.y - B.y) * sy };
+    if (L.type === 'text') { L.fontSize *= sa; fitText(L, false); }
+    else { L.w *= sx; L.h *= sy; }
+    L.x = nc.x - L.w / 2; L.y = nc.y - L.h / 2;
+    if (styles) {
+      L.strokeWidth *= sa; L.radius *= sa;
+      if (L.shadow) { L.shadow.x *= sa; L.shadow.y *= sa; L.shadow.blur *= sa; }
+      if (L.filters) L.filters.blur *= sa;
     }
-  } else {
-    const dx = (nw - W) * SZ.ax, dy = (nh - H) * SZ.ay;
-    for (const L of D.layers) { L.x += dx; L.y += dy; }
   }
-  D.width = nw; D.height = nh;
-  commit(); zoomFit();
-  toast(`${nw} × ${nh} px`);
+  commit(); toast(`${Math.round(nw)} × ${Math.round(nh)} px`);
 }
 
-/* ---------------- crop ---------------- */
-function cropRatio() { const v = S.cropRatio; return v === 'orig' ? S.doc.width / S.doc.height : +v; }
+/* ---------------- crop (선택한 이미지 자르기) ---------------- */
+const cropTarget = () => S.cropId ? getL(S.cropId) : null;
+function cropRatio() { const v = S.cropRatio, L = cropTarget(); return v === 'orig' ? (L ? L.w / L.h : 0) : +v; }
+function clampCrop(r) {
+  const L = cropTarget(); if (!L) return r;
+  const x = Math.max(L.x, r.x), y = Math.max(L.y, r.y);
+  const x2 = Math.min(L.x + L.w, r.x + r.w), y2 = Math.min(L.y + L.h, r.y + r.h);
+  return { x, y, w: Math.max(1, x2 - x), h: Math.max(1, y2 - y) };
+}
 function cropHandles() {
   const r = S.crop; if (!r) return [];
   return HANDLES.map(([hx, hy]) => ({ hx, hy, ...toScreen({ x: r.x + (hx + 1) / 2 * r.w, y: r.y + (hy + 1) / 2 * r.h }) }));
 }
-function cropApply() {
-  if (!S.crop) return;
-  const r = { x: Math.round(S.crop.x), y: Math.round(S.crop.y), w: Math.max(1, Math.round(S.crop.w)), h: Math.max(1, Math.round(S.crop.h)) };
-  for (const L of S.doc.layers) { L.x -= r.x; L.y -= r.y; }
-  S.doc.width = r.w; S.doc.height = r.h; S.crop = null;
-  setTool('select'); commit(); zoomFit(); toast(`잘라냄 · ${r.w} × ${r.h}`);
+function startCrop() {
+  const ls = sel(), L = ls.length === 1 ? ls[0] : null;
+  if (!L || L.type !== 'image') { toast('자를 이미지를 하나 선택하세요'); return false; }
+  if (Math.abs(L.rotation) > .01) { toast('회전된 이미지는 회전을 0°로 바꾼 뒤 자를 수 있어요'); return false; }
+  if (L.locked) { toast('잠긴 레이어입니다'); return false; }
+  S.cropId = L.id; S.crop = { x: L.x, y: L.y, w: L.w, h: L.h };
+  return true;
 }
-function cropCancel() { S.crop = null; setTool('select'); }
+function cropApply() {
+  const L = cropTarget(); if (!S.crop || !L) return;
+  const r = clampCrop(S.crop), src = L.crop || { sx: 0, sy: 0, sw: L.nw, sh: L.nh };
+  const kx = src.sw / L.w, ky = src.sh / L.h;
+  const u = L.flipX ? (L.x + L.w) - (r.x + r.w) : r.x - L.x;
+  const v = L.flipY ? (L.y + L.h) - (r.y + r.h) : r.y - L.y;
+  L.crop = { sx: src.sx + u * kx, sy: src.sy + v * ky, sw: r.w * kx, sh: r.h * ky };
+  Object.assign(L, { x: r.x, y: r.y, w: r.w, h: r.h });
+  S.crop = null; S.cropId = null;
+  setTool('select'); commit(); toast(`잘라냄 · ${Math.round(L.crop.sw)} × ${Math.round(L.crop.sh)}px`);
+}
+function cropCancel() { S.crop = null; S.cropId = null; setTool('select'); }
+function uncrop() {
+  for (const L of sel().filter(l => l.type === 'image' && l.crop)) {
+    const k = L.w / L.crop.sw, ky = L.h / L.crop.sh;
+    L.x -= (L.flipX ? L.nw - L.crop.sx - L.crop.sw : L.crop.sx) * k;
+    L.y -= (L.flipY ? L.nh - L.crop.sy - L.crop.sh : L.crop.sy) * ky;
+    L.w = L.nw * k; L.h = L.nh * ky; delete L.crop;
+  }
+  commit();
+}
 
 /* ---------------- view ---------------- */
 function resize() {
@@ -679,10 +687,11 @@ function resize() {
   render();
 }
 function zoomFit() {
-  const D = S.doc, pad = VW < 600 ? 20 : 60;
-  const z = Math.min((VW - pad * 2) / D.width, (VH - pad * 2) / D.height, 4);
-  S.view.zoom = Math.max(.01, z);
-  S.view.x = (VW - D.width * S.view.zoom) / 2; S.view.y = (VH - D.height * S.view.zoom) / 2;
+  const b = contentBox();
+  if (!b) { S.view.zoom = 1; S.view.x = VW / 2; S.view.y = VH / 2; updateStatus(); draw(); return; }
+  const pad = VW < 600 ? 20 : 60, w = Math.max(1, b.x2 - b.x), h = Math.max(1, b.y2 - b.y);
+  const z = clamp(Math.min((VW - pad * 2) / w, (VH - pad * 2) / h, 1), .01, 64);
+  S.view.zoom = z; S.view.x = VW / 2 - (b.x + w / 2) * z; S.view.y = VH / 2 - (b.y + h / 2) * z;
   updateStatus(); draw();
 }
 function zoomAt(z, sp = { x: VW / 2, y: VH / 2 }) {
@@ -692,8 +701,9 @@ function zoomAt(z, sp = { x: VW / 2, y: VH / 2 }) {
 }
 const ZSTEPS = [.01, .02, .03, .05, .0625, .083, .125, .167, .25, .333, .5, .667, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
 function zoomSel() {
-  const ls = sel(), D = S.doc;
-  const b = ls.length ? unionBox(ls) : { x: 0, y: 0, x2: D.width, y2: D.height };
+  const ls = sel();
+  if (!ls.length) { zoomFit(); return; }
+  const b = unionBox(ls);
   const w = Math.max(1, b.x2 - b.x), h = Math.max(1, b.y2 - b.y), pad = VW < 600 ? 24 : 80;
   const z = clamp(Math.min((VW - pad * 2) / w, (VH - pad * 2) / h), .01, 16);
   S.view.zoom = z; S.view.x = VW / 2 - (b.x + w / 2) * z; S.view.y = VH / 2 - (b.y + h / 2) * z;
@@ -769,8 +779,8 @@ const backward = () => reorder(ls => {
 });
 function flip(axis) { const ls = sel(); if (!ls.length) return; ls.forEach(L => L[axis] = !L[axis]); commit(); }
 function align(m) {
-  const ls = sel().filter(l => !l.locked); if (!ls.length) return;
-  const D = S.doc, ref = ls.length === 1 ? { x: 0, y: 0, x2: D.width, y2: D.height } : unionBox(ls);
+  const ls = sel().filter(l => !l.locked); if (ls.length < 2) { toast('정렬하려면 레이어를 두 개 이상 선택하세요'); return; }
+  const ref = unionBox(ls);
   for (const L of ls) {
     const b = aabb(L); let dx = 0, dy = 0;
     if (m === 'l') dx = ref.x - b.x; if (m === 'c') dx = (ref.x + ref.x2) / 2 - (b.x + b.x2) / 2; if (m === 'r') dx = ref.x2 - b.x2;
@@ -789,22 +799,10 @@ function distribute(axis) {
   for (const it of items) { const d = pos - it.b[k[0]]; if (axis === 'h') it.L.x += d; else it.L.y += d; pos += it.b[k[1]] - it.b[k[0]] + gap; }
   commit();
 }
-function fitToSel() {
-  const ls = sel(); if (!ls.length) { toast('먼저 레이어를 선택하세요'); return; }
-  const b = unionBox(ls), x = Math.floor(b.x), y = Math.floor(b.y);
-  const w = Math.ceil(b.x2) - x, h = Math.ceil(b.y2) - y;
-  for (const L of S.doc.layers) { L.x -= x; L.y -= y; }
-  S.doc.width = Math.max(1, w); S.doc.height = Math.max(1, h); commit(); zoomFit();
-}
-function imageFit(mode) {
-  const D = S.doc;
+function imageFit() {
   for (const L of sel().filter(l => l.type === 'image')) {
-    const c = mode === 'natural' ? center(L) : { x: D.width / 2, y: D.height / 2 };
-    let s = 1;
-    if (mode === 'contain') s = Math.min(D.width / L.nw, D.height / L.nh);
-    if (mode === 'cover') s = Math.max(D.width / L.nw, D.height / L.nh);
-    L.w = L.nw * s; L.h = L.nh * s; L.x = c.x - L.w / 2; L.y = c.y - L.h / 2;
-    if (mode !== 'natural') L.rotation = 0;
+    const c = center(L), w = L.crop ? L.crop.sw : L.nw, h = L.crop ? L.crop.sh : L.nh;
+    L.w = w; L.h = h; L.x = c.x - w / 2; L.y = c.y - h / 2;
   }
   commit();
 }
@@ -813,9 +811,9 @@ function resetFilters() { sel().forEach(L => { if (L.filters) L.filters = defaul
 /* ---------------- tools ---------------- */
 function setTool(t) {
   if (S.editing) finishTextEdit();
-  if (S.tool === 'crop' && t !== 'crop') S.crop = null;
+  if (t === 'crop' && S.tool !== 'crop' && !startCrop()) return;
+  if (S.tool === 'crop' && t !== 'crop') { S.crop = null; S.cropId = null; }
   S.tool = t;
-  if (t === 'crop') S.crop = { x: 0, y: 0, w: S.doc.width, h: S.doc.height };
   $$('#tools [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
   setCursor(); renderOptions(); updateStatus(); draw();
 }
@@ -841,7 +839,7 @@ function snapMove(box, dx, dy) {
   S.guides = [];
   if (!S.snap) return [dx, dy];
   const thr = 6 / S.view.zoom, D = S.doc;
-  const xs = [0, D.width / 2, D.width], ys = [0, D.height / 2, D.height];
+  const xs = [], ys = [];
   for (const L of D.layers) {
     if (!L.visible || S.sel.includes(L.id)) continue;
     const b = aabb(L); xs.push(b.x, (b.x + b.x2) / 2, b.x2); ys.push(b.y, (b.y + b.y2) / 2, b.y2);
@@ -1103,9 +1101,14 @@ window.addEventListener('pointermove', e => {
     case 'cropNew': {
       let w = p.x - d.start.x, h = p.y - d.start.y; const r = cropRatio();
       if (r) h = Math.sign(h || 1) * Math.abs(w) / r;
-      S.crop = { x: Math.min(d.start.x, d.start.x + w), y: Math.min(d.start.y, d.start.y + h), w: Math.abs(w), h: Math.abs(h) }; break;
+      S.crop = clampCrop({ x: Math.min(d.start.x, d.start.x + w), y: Math.min(d.start.y, d.start.y + h), w: Math.abs(w), h: Math.abs(h) }); break;
     }
-    case 'cropMove': S.crop = { ...d.o, x: d.o.x + p.x - d.start.x, y: d.o.y + p.y - d.start.y }; break;
+    case 'cropMove': {
+      const L = cropTarget(), o = d.o;
+      let x = o.x + p.x - d.start.x, y = o.y + p.y - d.start.y;
+      if (L) { x = clamp(x, L.x, L.x + L.w - o.w); y = clamp(y, L.y, L.y + L.h - o.h); }
+      S.crop = { ...o, x, y }; break;
+    }
     case 'cropResize': {
       const o = d.o, [hx, hy] = d.h, r = cropRatio();
       let l = o.x, t = o.y, rr = o.x + o.w, b = o.y + o.h;
@@ -1115,7 +1118,7 @@ window.addEventListener('pointermove', e => {
         if (hx) { const nh = (rr - l) / r; if (hy < 0) t = b - nh; else if (hy > 0) b = t + nh; else { const cy = (t + b) / 2; t = cy - nh / 2; b = cy + nh / 2; } }
         else { const nw = (b - t) * r, cx = (l + rr) / 2; l = cx - nw / 2; rr = cx + nw / 2; }
       }
-      S.crop = { x: l, y: t, w: rr - l, h: b - t }; break;
+      S.crop = clampCrop({ x: l, y: t, w: rr - l, h: b - t }); break;
     }
   }
   scheduleSync(); draw();
@@ -1140,7 +1143,7 @@ window.addEventListener('pointerup', e => {
       setTool('select'); commit(); break;
     case 'brush': commit(); break;
     case 'marquee': S.marquee = null; updateUI(); break;
-    case 'cropNew': if (!S.crop || S.crop.w < 2 || S.crop.h < 2) S.crop = { x: 0, y: 0, w: S.doc.width, h: S.doc.height }; break;
+    case 'cropNew': if (!S.crop || S.crop.w < 2 || S.crop.h < 2) { const L = cropTarget(); if (L) S.crop = { x: L.x, y: L.y, w: L.w, h: L.h }; } break;
   }
   draw();
 });
@@ -1221,8 +1224,8 @@ window.addEventListener('keydown', e => {
   if (mod) {
     const map = {
       z: () => e.shiftKey ? redo() : undo(), y: redo, d: () => dup(), a: selectAll, s: saveProject, e: openExport,
-      c: () => e.altKey ? openSize('canvas') : copy(), x: () => { copy(); del(); },
-      i: () => e.altKey && openSize('image'), o: () => $('#file-open').click(), k: () => e.shiftKey && $('#file-place').click(),
+      c: copy, x: () => { copy(); del(); },
+      i: () => e.altKey && openSize(), o: () => $('#file-open').click(), k: () => e.shiftKey && $('#file-place').click(),
       0: zoomFit, 1: () => zoomAt(1), '=': zoomIn, '+': zoomIn, '-': zoomOut,
       ']': () => e.shiftKey ? front() : forward(), '[': () => e.shiftKey ? back() : backward(),
       '}': front, '{': back,
@@ -1282,7 +1285,7 @@ $('#file-open').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   if (/\.json$/i.test(f.name)) { loadProjectText(await f.text()); return; }
   if (!f.type.startsWith('image/')) { toast('지원하지 않는 파일입니다'); return; }
-  await addImageSrc(await readFile(f), f.name.replace(/\.[^.]+$/, ''), 'open');
+  await handleFiles([f]);
 });
 $('#file-place').addEventListener('change', async e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) handleFiles(fs); });
 
@@ -1302,10 +1305,10 @@ cv.addEventListener('contextmenu', e => {
     ? it('copy', '복사', 'Ctrl C') + it('paste', '붙여넣기', 'Ctrl V') + it('dup', '복제', 'Ctrl D') + it('del', '삭제', 'Del') + '<hr>'
     + it('front', '맨 앞으로', 'Ctrl ⇧ ]') + it('forward', '앞으로', 'Ctrl ]') + it('backward', '뒤로', 'Ctrl [') + it('back', '맨 뒤로', 'Ctrl ⇧ [') + '<hr>'
     + it('flipX', '좌우 반전', '⇧ H') + it('flipY', '상하 반전', '⇧ V')
-    + (img ? '<hr>' + it('imgNatural', '원본 크기로') + it('imgContain', '아트보드에 맞춤') + it('imgCover', '아트보드 채우기') : '')
-    + '<hr>' + it('fitToSel', '아트보드를 선택에 맞춤')
+    + (img ? '<hr>' + it('cropTool', '자르기', 'C', S.sel.length === 1) + it('imgNatural', '원본 크기로') + (sel().some(l => l.crop) ? it('uncrop', '자르기 해제') : '') : '')
+    + '<hr>' + it('imageSize', '크기 조정…', 'Ctrl Alt I') + it('zoomSel', '선택 영역 확대', '⇧ 2')
     : it('paste', '붙여넣기', 'Ctrl V') + it('place', '이미지 가져오기…') + it('selectAll', '모두 선택', 'Ctrl A') + '<hr>'
-    + it('imageSize', '이미지 크기…') + it('canvasSize', '캔버스 크기…') + it('zoomFit', '화면에 맞춤', 'Ctrl 0');
+    + it('imageSize', '크기 조정…') + it('zoomFit', '전체 보기', '⇧ 1');
   ctxEl.classList.add('on');
   const r = vp.getBoundingClientRect(), mw = 240, mh = ctxEl.offsetHeight;
   ctxEl.style.left = Math.min(sp.x, r.width - mw) + 'px'; ctxEl.style.top = Math.min(sp.y, r.height - mh - 6) + 'px';
@@ -1316,17 +1319,16 @@ const A = {
   newDoc: openNew, open: () => $('#file-open').click(), place: () => $('#file-place').click(),
   save: saveProject, export: openExport, undo, redo, copy, paste: pasteAction, dup: () => dup(), del, selectAll,
   front, forward, backward, back, flipX: () => flip('flipX'), flipY: () => flip('flipY'),
-  imageSize: () => openSize('image'), canvasSize: () => openSize('canvas'), cropTool: () => setTool('crop'), cropApply, cropCancel,
-  fitToSel, zoomFit, zoom100: () => zoomAt(1), zoomIn, zoomOut,
+  imageSize: openSize, cropTool: () => setTool('crop'), cropApply, cropCancel, uncrop,
+  zoomFit, zoom100: () => zoomAt(1), zoomIn, zoomOut,
   zoomSel, toggleLeft: () => togglePanel('left'), toggleRight: () => togglePanel('right'), closePanels,
   toggleLock: () => { const ls = sel(); if (!ls.length) return; const v = !ls[0].locked; ls.forEach(l => l.locked = v); commit(); toast(v ? '잠금' : '잠금 해제'); },
   toggleVis: () => { const ls = sel(); if (!ls.length) return; const v = !ls[0].visible; ls.forEach(l => l.visible = v); commit(); },
   toggleSnap: () => { S.snap = !S.snap; syncOptions(); toast(S.snap ? '스냅 켜짐' : '스냅 꺼짐'); },
-  imgNatural: () => imageFit('natural'), imgContain: () => imageFit('contain'), imgCover: () => imageFit('cover'), resetFilters,
+  imgNatural: imageFit, resetFilters,
   al: () => align('l'), ac: () => align('c'), ar: () => align('r'), at: () => align('t'), am: () => align('m'), ab: () => align('b'),
   dh: () => distribute('h'), dv: () => distribute('v'),
   lockRatio: () => { S.lockRatio = !S.lockRatio; $$('[data-action=lockRatio]').forEach(b => b.classList.toggle('on', S.lockRatio)); },
-  swapDoc: () => { const D = S.doc; [D.width, D.height] = [D.height, D.width]; commit(); zoomFit(); },
   exportSel: () => { openExport(); if (S.sel.length) { $('#ex-scope-sel').checked = true; updateExport(); } },
 };
 document.addEventListener('click', e => {
@@ -1345,35 +1347,22 @@ $('#mmenu-dd').innerHTML = $$('.menus .menu:not(.mmenu)').map(m =>
 function closeMenus() { $$('.menu.open').forEach(m => m.classList.remove('open')); }
 $$('#tools [data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
 
-/* ---------------- new document dialog ---------------- */
+/* ---------------- new document ---------------- */
 function openNew() {
   if (S.editing) finishTextEdit();
-  $('#new-presets').innerHTML = PRESETS.map(([n, w, h]) => `<button type="button" data-w="${w}" data-h="${h}">${n}<small>${w} × ${h}</small></button>`).join('');
-  $('#new-w').value = S.doc.width; $('#new-h').value = S.doc.height; $('#new-name').value = '제목 없음';
-  $('#dlg-new').showModal();
+  if (S.doc.layers.length && !confirm('현재 작업을 닫고 새 문서를 만들까요?\n(저장하지 않은 내용은 사라집니다)')) return;
+  S.doc = makeDoc(); S.sel = []; S.crop = null; S.cropId = null;
+  resetHistory(); setTool('select'); zoomFit(); autosave(); updateUI();
 }
-$('#new-presets').addEventListener('click', e => {
-  const b = e.target.closest('button'); if (!b) return;
-  $('#new-w').value = b.dataset.w; $('#new-h').value = b.dataset.h;
-  $$('#new-presets button').forEach(x => x.classList.toggle('on', x === b));
-});
-$('#new-ok').addEventListener('click', e => {
-  const w = Math.max(1, Math.round(+$('#new-w').value || 1080)), h = Math.max(1, Math.round(+$('#new-h').value || 1080));
-  if (S.doc.layers.length && !confirm('현재 작업을 닫고 새 문서를 만들까요?\n(저장하지 않은 내용은 사라집니다)')) { e.preventDefault(); return; }
-  S.doc = makeDoc(w, h, $('#new-bg').value, $('#new-name').value.trim() || '제목 없음', $('#new-transparent').checked);
-  S.sel = []; S.crop = null; resetHistory(); setTool('select'); zoomFit(); autosave(); updateUI();
-});
 
 /* size dialog events */
 $('#dlg-size').addEventListener('click', e => {
   const t = e.target.closest('button'); if (!t) return;
-  if (t.dataset.szmode) { SZ.mode = t.dataset.szmode; SZ.link = SZ.mode === 'image'; updateSizeDlg(); }
   if (t.id === 'sz-link') { SZ.link = !SZ.link; updateSizeDlg(); }
-  if (t.dataset.pct) { const p = +t.dataset.pct / 100; $('#sz-w').value = Math.round(S.doc.width * p); $('#sz-h').value = Math.round(S.doc.height * p); updateSizeDlg(); }
-  if (t.dataset.ax != null) { SZ.ax = +t.dataset.ax; SZ.ay = +t.dataset.ay; updateSizeDlg(); }
+  if (t.dataset.pct) { const p = +t.dataset.pct / 100; $('#sz-w').value = Math.round(SZ.box.w * p); $('#sz-h').value = Math.round(SZ.box.h * p); updateSizeDlg(); }
 });
-$('#sz-w').addEventListener('input', () => { if (SZ.link) $('#sz-h').value = Math.max(1, Math.round(+$('#sz-w').value * S.doc.height / S.doc.width)); updateSizeDlg(); });
-$('#sz-h').addEventListener('input', () => { if (SZ.link) $('#sz-w').value = Math.max(1, Math.round(+$('#sz-h').value * S.doc.width / S.doc.height)); updateSizeDlg(); });
+$('#sz-w').addEventListener('input', () => { if (SZ.link) $('#sz-h').value = Math.max(1, Math.round(+$('#sz-w').value * SZ.box.h / SZ.box.w)); updateSizeDlg(); });
+$('#sz-h').addEventListener('input', () => { if (SZ.link) $('#sz-w').value = Math.max(1, Math.round(+$('#sz-h').value * SZ.box.w / SZ.box.h)); updateSizeDlg(); });
 $('#sz-ok').addEventListener('click', applySize);
 
 /* export dialog events */
@@ -1381,6 +1370,8 @@ $('#ex-fmt').addEventListener('click', e => { const b = e.target.closest('[data-
 $('#dlg-export').addEventListener('change', updateExport);
 $('#ex-q').addEventListener('input', () => $('#ex-q-out').textContent = Math.round($('#ex-q').value * 100));
 $('#ex-ok').addEventListener('click', doExport);
+$('#ex-transparent').addEventListener('change', e => { S.doc.transparent = e.target.checked; autosave(); updateExport(); });
+$('#ex-bg').addEventListener('input', e => { S.doc.background = e.target.value; S.doc.transparent = false; $('#ex-transparent').checked = false; autosave(); updateExport(); });
 
 /* ---------------- options bar ---------------- */
 function renderOptions() {
@@ -1426,21 +1417,19 @@ const F = {
 let propsKey = '';
 function renderProps() {
   const ls = sel(), L = ls[0], D = S.doc;
-  const key = ls.length ? ls.map(l => l.id + l.type + (l.locked ? 'L' : '') + (l.visible ? '' : 'H')).join() : 'doc';
+  const key = ls.length ? ls.map(l => l.id + l.type + (l.locked ? 'L' : '') + (l.visible ? '' : 'H') + (l.crop ? 'C' : '')).join() : 'doc' + S.doc.layers.length;
   if (key === propsKey && $('#props').children.length) { syncProps(); return; }
   propsKey = key;
   let h = '';
   if (!ls.length) {
-    h += `<div class="sec-title">아트보드<span class="tag">document</span></div>
-    <div class="sec"><h4>크기</h4>
-      <div class="grid2">${F.num('W', 'doc.width', { min: 1 })}${F.num('H', 'doc.height', { min: 1 })}</div>
-      <div class="row"><select id="docpreset" style="flex:1"><option value="">프리셋 선택…</option>${PRESETS.map(([n, w, hh], i) => `<option value="${i}">${n} · ${w}×${hh}</option>`).join('')}</select>
-      <button class="btn" data-action="swapDoc" title="가로/세로 전환">⇄</button></div>
-      <div class="btnrow"><button class="btn" data-action="imageSize">이미지 크기…</button><button class="btn" data-action="canvasSize">캔버스 크기…</button><button class="btn" data-action="cropTool">자르기</button></div>
-    </div>
-    <div class="sec"><h4>배경 ${F.check('doc.transparent', '투명')}</h4>${F.color('doc.background')}</div>
-    <div class="sec"><h4>이미지 추가</h4><p class="muted">파일을 캔버스로 끌어다 놓거나 Ctrl V 로 붙여넣을 수 있어요.</p>
+    const cb = contentBox(), n = S.doc.layers.length;
+    h += `<div class="sec-title"><span class="nm">캔버스</span><span class="tag">${n ? n + '개 레이어' : '비어 있음'}</span></div>
+    <div class="sec"><h4>이름</h4><input type="text" data-prop="doc.name" style="width:100%"></div>
+    <div class="sec"><h4>이미지 추가</h4><p class="muted">여러 장을 한꺼번에 끌어다 놓거나 Ctrl V 로 붙여넣을 수 있어요. 캔버스는 끝이 없어서 어디에 두어도 보입니다.</p>
       <button class="btn full" data-action="place">이미지 가져오기…</button></div>
+    ${cb ? `<div class="sec"><h4>전체 영역</h4><p class="muted" style="margin:0 0 8px" id="cbsize"></p>
+      <div class="btnrow"><button class="btn" data-action="zoomFit">전체 보기</button><button class="btn" data-action="imageSize">크기 조정…</button></div></div>` : ''}
+    <div class="sec"><h4>내보낼 때 배경 ${F.check('doc.transparent', '투명')}</h4>${F.color('doc.background')}</div>
     <div class="sec"><h4>내보내기</h4><button class="btn full" data-action="export">PNG · JPG · WEBP 내보내기</button></div>`;
   } else {
     const types = new Set(ls.map(l => l.type)), one = ls.length === 1;
@@ -1452,7 +1441,7 @@ function renderProps() {
         <button data-action="toggleLock" title="잠금">${L.locked ? IC.lock : IC.unlock}</button>
         <button data-action="dup" title="복제 (Ctrl D)">${IC.dup}</button><button data-action="del" class="danger" title="삭제 (Del)">${IC.trash}</button>
       </div></div>`;
-    h += `<div class="sec"><div class="iconbtns">
+    if (ls.length >= 2) h += `<div class="sec"><div class="iconbtns">
       <button data-action="al" title="왼쪽 정렬">${IC.al}</button><button data-action="ac" title="가로 가운데">${IC.ac}</button><button data-action="ar" title="오른쪽 정렬">${IC.ar}</button>
       <button data-action="at" title="위쪽 정렬">${IC.at}</button><button data-action="am" title="세로 가운데">${IC.am}</button><button data-action="ab" title="아래쪽 정렬">${IC.ab}</button>
       ${ls.length >= 3 ? `<button data-action="dh" title="가로 간격 균등">${IC.dh}</button><button data-action="dv" title="세로 간격 균등">${IC.dv}</button>` : ''}
@@ -1487,8 +1476,8 @@ function renderProps() {
     if (only('rect', 'image')) h += `<div class="sec"><h4>모서리</h4>${F.range('반경', 'radius', 0, 500, 1, 'px')}</div>`;
     if (only('image')) {
       h += `<div class="sec"><h4>이미지</h4>
-        <div class="btnrow"><button class="btn" data-action="imgNatural">원본 크기</button><button class="btn" data-action="imgContain">맞춤</button><button class="btn" data-action="imgCover">채우기</button><button class="btn" data-action="fitToSel">아트보드를 이미지에</button></div>
-        ${one ? `<p class="muted" style="margin:8px 0 0">원본 ${L.nw} × ${L.nh}px · 현재 <span id="imgpct"></span></p>` : ''}
+        <div class="btnrow">${one ? `<button class="btn" data-action="cropTool">자르기</button>` : ''}${ls.some(l => l.crop) ? `<button class="btn" data-action="uncrop">자르기 해제</button>` : ''}<button class="btn" data-action="imgNatural">원본 크기</button></div>
+        ${one ? `<p class="muted" style="margin:8px 0 0">원본 ${L.nw} × ${L.nh}px${L.crop ? ` · 잘린 영역 ${Math.round(L.crop.sw)} × ${Math.round(L.crop.sh)}` : ''} · 현재 <span id="imgpct"></span></p>` : ''}
       </div>
       <div class="sec"><h4>보정 <button class="btn" data-action="resetFilters" style="padding:2px 8px;font-weight:400">초기화</button></h4>
         ${F.range('밝기', 'filters.brightness', 0, 200, 1, '%')}${F.range('대비', 'filters.contrast', 0, 200, 1, '%')}
@@ -1510,7 +1499,8 @@ let syncRaf = 0;
 const scheduleSync = () => { if (!syncRaf) syncRaf = requestAnimationFrame(() => { syncRaf = 0; syncProps(); }); };
 function syncProps() {
   const L = sel()[0];
-  const ip = $('#imgpct'); if (ip && L && L.nw) ip.textContent = Math.round(L.w / L.nw * 100) + '%';
+  const cbs = $('#cbsize'), cb = cbs && contentBox(); if (cb) cbs.textContent = `${Math.round(cb.x2 - cb.x)} × ${Math.round(cb.y2 - cb.y)}px`;
+  const ip = $('#imgpct'); if (ip && L && L.nw) ip.textContent = Math.round(L.w / (L.crop ? L.crop.sw : L.nw) * 100) + '%';
   $$('#props [data-prop]').forEach(inp => {
     const path = inp.dataset.prop, isDoc = path.startsWith('doc.');
     const obj = isDoc ? S.doc : L; if (!obj) return;
@@ -1572,8 +1562,7 @@ props.addEventListener('input', e => {
 });
 props.addEventListener('change', e => {
   const t = e.target;
-  if (t.id === 'docpreset') { const p = PRESETS[+t.value]; if (p) { S.doc.width = p[1]; S.doc.height = p[2]; commit(); zoomFit(); } return; }
-  if (t.dataset.prop) { if (t.dataset.prop === 'doc.width' || t.dataset.prop === 'doc.height') { commit(); zoomFit(); } else commit(); }
+  if (t.dataset.prop) commit();
 });
 props.addEventListener('click', e => {
   const b = e.target.closest('[data-setprop]'); if (!b) return;
@@ -1671,8 +1660,9 @@ function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.ad
 function updateStatus() {
   const D = S.doc;
   $('#st-zoom').textContent = Math.round(S.view.zoom * 100) + '%';
-  $('#st-size').textContent = `${D.width} × ${D.height}px`;
-  $('#docsize').textContent = `${D.width} × ${D.height}`;
+  const sb = S.sel.length ? unionBox(sel()) : null;
+  $('#st-size').textContent = sb ? `${Math.round(sb.x2 - sb.x)} × ${Math.round(sb.y2 - sb.y)}px` : `레이어 ${D.layers.length}개`;
+  $('#docsize').textContent = `레이어 ${D.layers.length}`;
   const n = S.sel.length;
   $('#st-tool').textContent = TOOL_INFO[S.tool][0] + (n ? ` · ${n === 1 ? (getL(S.sel[0])?.name || '') : n + '개 선택'}` : '');
   if (document.activeElement !== $('#docname')) $('#docname').value = D.name;
@@ -1691,7 +1681,7 @@ $('#docname').addEventListener('keydown', e => { if (e.key === 'Enter') e.target
 async function init() {
   const saved = await loadAutosave();
   if (saved && saved.doc && Array.isArray(saved.doc.layers)) { S.doc = saved.doc; S.assets = saved.assets || {}; }
-  else S.doc = makeDoc(1080, 1080);
+  else S.doc = makeDoc();
   for (const id in S.assets) ensureAsset(id);
   resetHistory();
   new ResizeObserver(() => {

@@ -51,10 +51,10 @@
         <div class="menu">
           <button class="mbtn">이미지</button>
           <div class="dropdown">
-            <button data-action="imageSize">이미지 크기…<kbd>Ctrl Alt I</kbd></button>
-            <button data-action="canvasSize">캔버스 크기…<kbd>Ctrl Alt C</kbd></button>
-            <button data-action="cropTool">자르기<kbd>C</kbd></button>
-            <button data-action="fitToSel">아트보드를 선택에 맞춤</button>
+            <button data-action="imageSize">크기 조정…<kbd>Ctrl Alt I</kbd></button>
+            <button data-action="cropTool">선택한 이미지 자르기<kbd>C</kbd></button>
+            <button data-action="uncrop">자르기 해제</button>
+            <button data-action="imgNatural">원본 크기로</button>
             <hr>
             <button data-action="flipX">좌우 반전<kbd>⇧ H</kbd></button>
             <button data-action="flipY">상하 반전<kbd>⇧ V</kbd></button>
@@ -72,7 +72,7 @@
         <div class="menu">
           <button class="mbtn">보기</button>
           <div class="dropdown">
-            <button data-action="zoomFit">화면에 맞춤<kbd>Ctrl 0</kbd></button>
+            <button data-action="zoomFit">전체 보기<kbd>Ctrl 0</kbd></button>
             <button data-action="zoom100">100%<kbd>Ctrl 1</kbd></button>
             <button data-action="zoomSel">선택 영역 확대<kbd>⇧ 2</kbd></button>
             <button data-action="zoomIn">확대<kbd>Ctrl +</kbd></button>
@@ -127,7 +127,7 @@
       <textarea id="texteditor" spellcheck="false"></textarea>
       <div id="empty">
         <div class="em-title">이미지를 끌어다 놓거나 붙여넣으세요</div>
-        <div class="em-sub">Ctrl V 붙여넣기 · <button data-action="open">파일 열기</button> · <button data-action="newDoc">새 문서</button></div>
+        <div class="em-sub">여러 장도 한 번에 · Ctrl V 붙여넣기 · <button data-action="place">이미지 가져오기</button></div>
       </div>
       <div id="dropzone"><div>여기에 놓기</div></div>
       <div id="ctxmenu" class="dropdown"></div>
@@ -152,38 +152,10 @@
   </footer>
 </div>
 
-<!-- 새 문서 -->
-<dialog id="dlg-new">
-  <form method="dialog">
-    <h3>새 문서</h3>
-    <div class="presets" id="new-presets"></div>
-    <div class="row">
-      <label class="f"><span>너비</span><input type="number" id="new-w" min="1" value="1080"></label>
-      <label class="f"><span>높이</span><input type="number" id="new-h" min="1" value="1080"></label>
-      <span class="unit">px</span>
-    </div>
-    <div class="row">
-      <label class="f wide"><span>이름</span><input id="new-name" value="제목 없음"></label>
-    </div>
-    <div class="row">
-      <span class="lbl">배경</span>
-      <input type="color" id="new-bg" value="#ffffff">
-      <label class="chk"><input type="checkbox" id="new-transparent"> 투명</label>
-    </div>
-    <menu>
-      <button value="cancel">취소</button>
-      <button value="ok" class="primary" id="new-ok">만들기</button>
-    </menu>
-  </form>
-</dialog>
-
 <!-- 이미지 / 캔버스 크기 -->
 <dialog id="dlg-size">
   <form method="dialog">
-    <div class="tabs">
-      <button type="button" data-szmode="image">이미지 크기</button>
-      <button type="button" data-szmode="canvas">캔버스 크기</button>
-    </div>
+    <h3>크기 조정</h3>
     <p class="hint" id="sz-hint"></p>
     <div class="row">
       <label class="f"><span>너비</span><input type="number" id="sz-w" min="1"></label>
@@ -201,10 +173,7 @@
     <div class="row" id="sz-styles-row">
       <label class="chk"><input type="checkbox" id="sz-styles" checked> 선 두께 · 모서리 · 그림자도 함께 조정</label>
     </div>
-    <div class="row" id="sz-anchor-row">
-      <span class="lbl">기준점</span>
-      <div class="anchor" id="sz-anchor"></div>
-    </div>
+    
     <p class="hint" id="sz-info"></p>
     <menu>
       <button value="cancel">취소</button>
@@ -222,7 +191,7 @@
       <div class="ex-opts">
         <div class="row">
           <span class="lbl">범위</span>
-          <label class="chk"><input type="radio" name="exscope" value="doc" checked> 아트보드 전체</label>
+          <label class="chk"><input type="radio" name="exscope" value="doc" checked> 전체</label>
           <label class="chk"><input type="radio" name="exscope" value="sel" id="ex-scope-sel"> 선택한 레이어</label>
         </div>
         <div class="row">
@@ -243,6 +212,11 @@
             <option value="3">3×</option>
             <option value="4">4×</option>
           </select>
+        </div>
+        <div class="row">
+          <span class="lbl">배경</span>
+          <label class="chk"><input type="checkbox" id="ex-transparent"> 투명</label>
+          <input type="color" id="ex-bg" value="#ffffff">
         </div>
         <div class="row" id="ex-q-row">
           <span class="lbl">품질</span>
