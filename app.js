@@ -1670,7 +1670,6 @@ function updateStatus() {
 function updateUI() {
   renderLayers(); renderProps(); updateStatus();
   $('#btn-undo').disabled = S.hi <= 0; $('#btn-redo').disabled = S.hi >= S.hist.length - 1;
-  $('#empty').style.display = S.doc.layers.length ? 'none' : '';
   draw();
 }
 $('#docname').addEventListener('input', e => { S.doc.name = e.target.value; draw(); });
