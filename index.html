@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600&family=Inter:wght@400;500;700;900&family=JetBrains+Mono:wght@400;700&family=Noto+Serif+KR:wght@400;700;900&family=Playfair+Display:ital,wght@0,400;0,700;1,400&family=Black+Han+Sans&display=swap">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <div id="app">
@@ -29,6 +29,7 @@
             <button data-action="newDoc">새 문서…</button>
             <button data-action="open">열기…<kbd>Ctrl O</kbd></button>
             <button data-action="place">이미지 가져오기…<kbd>Ctrl ⇧ K</kbd></button>
+            <button data-action="printTemplate">인쇄물 템플릿…<kbd>F</kbd></button>
             <hr>
             <button data-action="save">프로젝트 저장<kbd>Ctrl S</kbd></button>
             <button data-action="export">내보내기…<kbd>Ctrl E</kbd></button>
@@ -52,6 +53,9 @@
           <button class="mbtn">이미지</button>
           <div class="dropdown">
             <button data-action="imageSize">크기 조정…<kbd>Ctrl Alt I</kbd></button>
+            <button data-action="printTemplate">인쇄물 템플릿…<kbd>F</kbd></button>
+            <button data-action="converter">변환기 (RGB↔CMYK · px↔mm)…</button>
+            <button data-action="toggleUnit">단위 px ↔ mm 바꾸기</button>
             <button data-action="cropTool">선택한 이미지 자르기<kbd>C</kbd></button>
             <button data-action="uncrop">자르기 해제</button>
             <button data-action="imgNatural">원본 크기로</button>
@@ -112,6 +116,8 @@
       <button data-tool="text" title="텍스트 (T)"><svg viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg></button>
       <span class="sep"></span>
       <button data-tool="eyedrop" title="스포이드 (I)"><svg viewBox="0 0 24 24"><path d="M14.5 5.5l4 4M17 3a2.1 2.1 0 013 3l-2 2-3-3zM15 7l-9 9-1 4 4-1 9-9"/></svg></button>
+      <span class="sep"></span>
+      <button data-action="printTemplate" title="인쇄물 템플릿 (F)"><svg viewBox="0 0 24 24"><path d="M7 3v18M17 3v18M3 7h18M3 17h18"/></svg></button>
       <div class="tools-bottom">
         <button data-action="place" title="이미지 가져오기"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg></button>
       </div>
@@ -140,6 +146,7 @@
     <span class="grow"></span>
     <span id="st-pos">0, 0</span>
     <span id="st-size"></span>
+    <button id="st-unit" data-action="toggleUnit" title="단위 바꾸기 (px ↔ mm)">px</button>
     <span class="zoomctl">
       <button data-action="zoomOut" title="축소">−</button>
       <button id="st-zoom" data-action="zoomFit" title="화면에 맞춤">100%</button>
@@ -196,6 +203,7 @@
             <button type="button" data-fmt="png" class="on">PNG</button>
             <button type="button" data-fmt="jpeg">JPG</button>
             <button type="button" data-fmt="webp">WEBP</button>
+            <button type="button" data-fmt="pdf" title="인쇄용 PDF (실제 mm 크기)">PDF</button>
           </div>
         </div>
         <div class="row">
@@ -209,10 +217,17 @@
             <option value="4">4×</option>
           </select>
         </div>
-        <div class="row">
+        <div class="row" id="ex-bg-row">
           <span class="lbl">배경</span>
           <label class="chk"><input type="checkbox" id="ex-transparent"> 투명</label>
           <input type="color" id="ex-bg" value="#ffffff">
+        </div>
+        <div class="row" id="ex-pdf-row">
+          <span class="lbl">PDF 색상</span>
+          <div class="seg" id="ex-pdfcs">
+            <button type="button" data-pdfcs="cmyk" class="on">CMYK</button>
+            <button type="button" data-pdfcs="rgb">RGB</button>
+          </div>
         </div>
         <div class="row" id="ex-q-row">
           <span class="lbl">품질</span>
@@ -232,10 +247,78 @@
   </form>
 </dialog>
 
+<!-- 인쇄물 템플릿 -->
+<dialog id="dlg-print">
+  <form method="dialog">
+    <h3>인쇄물 템플릿</h3>
+    <div id="pr-presets" class="pr-presets"></div>
+    <div class="row">
+      <label class="f"><span>너비</span><input type="number" id="pr-w" min="1" step="0.1"></label>
+      <span class="unit">×</span>
+      <label class="f"><span>높이</span><input type="number" id="pr-h" min="1" step="0.1"></label>
+      <span class="unit">mm</span>
+      <div class="seg"><button type="button" data-prland="0">세로</button><button type="button" data-prland="1">가로</button></div>
+    </div>
+    <div class="row">
+      <label class="f"><span>해상도</span><input type="number" id="pr-dpi" min="1" max="2400" step="1" list="pr-dpis"></label>
+      <datalist id="pr-dpis"><option value="72"><option value="150"><option value="300"><option value="350"><option value="600"></datalist>
+      <span class="unit">dpi</span>
+      <label class="f"><span>재단 여백</span><input type="number" id="pr-bleed" min="0" max="50" step="0.5"></label>
+      <span class="unit">mm</span>
+    </div>
+    <p class="hint" id="pr-info"></p>
+    <p class="hint small">인쇄소에 보낼 땐 보통 300dpi에 재단 여백 1~3mm(인쇄소 안내 확인)를 둡니다. 재단 여백을 주면 점선(재단선)이 표시되고, PDF에 재단 크기(TrimBox)가 기록됩니다.</p>
+    <menu>
+      <button value="cancel">취소</button>
+      <button value="ok" class="primary" id="pr-ok">만들기</button>
+    </menu>
+  </form>
+</dialog>
+
+<!-- 변환기 -->
+<dialog id="dlg-conv">
+  <form method="dialog">
+    <div class="tabs">
+      <button type="button" data-cvtab="color" class="on">색상 RGB ↔ CMYK</button>
+      <button type="button" data-cvtab="unit">단위 px ↔ mm</button>
+    </div>
+    <div data-cvpane="color">
+      <div class="cv-top"><div id="cv-sw" class="cv-sw"></div>
+        <label class="f wide"><span>HEX</span><input id="cv-hex" maxlength="7" spellcheck="false"></label></div>
+      <div class="grid3">
+        <label class="f"><span>R</span><input type="number" id="cv-r" min="0" max="255"></label>
+        <label class="f"><span>G</span><input type="number" id="cv-g" min="0" max="255"></label>
+        <label class="f"><span>B</span><input type="number" id="cv-b" min="0" max="255"></label>
+      </div>
+      <div class="grid4">
+        <label class="f"><span>C</span><input type="number" id="cv-c" min="0" max="100" step="0.1"></label>
+        <label class="f"><span>M</span><input type="number" id="cv-m" min="0" max="100" step="0.1"></label>
+        <label class="f"><span>Y</span><input type="number" id="cv-y" min="0" max="100" step="0.1"></label>
+        <label class="f"><span>K</span><input type="number" id="cv-k" min="0" max="100" step="0.1"></label>
+      </div>
+      <p class="hint" id="cv-note"></p>
+      <p class="hint small">K = 1 − max(R,G,B) · C = (1 − R − K) ÷ (1 − K) (M·Y 같은 방식) · 거꾸로 R = 255 × (1 − C) × (1 − K)</p>
+      <div class="btnrow"><button type="button" class="btn" data-cvapply="fill">선택한 레이어 채우기에 적용</button><button type="button" class="btn" data-cvapply="stroke">선 색에 적용</button></div>
+    </div>
+    <div data-cvpane="unit" hidden>
+      <div class="row"><label class="f"><span>해상도</span><input type="number" id="cu-dpi" min="1" max="2400" step="1"></label><span class="unit">dpi</span></div>
+      <div class="grid2">
+        <label class="f"><span>px</span><input type="number" data-cu="px" step="1"></label>
+        <label class="f"><span>mm</span><input type="number" data-cu="mm" step="0.1"></label>
+        <label class="f"><span>cm</span><input type="number" data-cu="cm" step="0.01"></label>
+        <label class="f"><span>inch</span><input type="number" data-cu="in" step="0.01"></label>
+        <label class="f"><span>pt</span><input type="number" data-cu="pt" step="0.5"></label>
+      </div>
+      <p class="hint small">mm = px × 25.4 ÷ dpi · 1 inch = 25.4 mm = 72 pt. 해상도를 바꾸면 실제 길이(mm)는 그대로 두고 px를 다시 계산합니다.</p>
+    </div>
+    <menu><button value="cancel">닫기</button></menu>
+  </form>
+</dialog>
+
 <input type="file" id="file-open" accept="image/*,.json,application/json" hidden>
 <input type="file" id="file-place" accept="image/*" multiple hidden>
 <div id="toast"></div>
 
-<script src="app.js?v=5"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>

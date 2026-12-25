@@ -296,3 +296,30 @@ dialog .row .f{flex:1}
 ::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-thumb{background:var(--line);border-radius:5px;border:2px solid var(--panel)}
 ::-webkit-scrollbar-track{background:transparent}
+
+/* ---------- 인쇄 · 단위 · 색상 ---------- */
+.cmyk{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-top:6px;flex-basis:100%;width:100%}
+.cmyk .f>span{padding-left:6px}
+.row:has(.cmyk){flex-wrap:wrap}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px}
+.unit-tag{font-weight:400;color:var(--faint);font-size:10px;font-family:var(--mono)}
+.frsize{font-size:13px}
+.frsize b{font-weight:700;margin-right:6px}
+#st-unit{color:var(--dim);font:inherit;padding:0 6px;border-radius:3px;height:18px}
+#st-unit:hover{background:var(--panel2);color:var(--text)}
+.hint.small{font-size:11px;color:var(--faint)}
+#dlg-print{width:min(640px,calc(100vw - 16px))}
+.pr-presets{max-height:min(46vh,360px);overflow:auto;display:flex;flex-direction:column;gap:10px;margin-bottom:12px;padding-right:4px}
+.pr-gname{font-size:11px;font-weight:600;color:var(--faint);margin-bottom:5px}
+.pr-items{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:5px}
+.pr-items button{text-align:left;padding:7px 9px;border-radius:var(--r);background:var(--bg);border:1px solid var(--line)}
+.pr-items button:hover{border-color:var(--line2)}
+.pr-items button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.pr-items button b{display:block;font-weight:600;font-size:12px}
+.pr-items button small{font:10px var(--mono);opacity:.7}
+#dlg-print .row .f{flex:1;min-width:90px}
+#dlg-conv{width:min(460px,calc(100vw - 16px))}
+.cv-top{display:flex;gap:8px;align-items:center;margin-bottom:6px}
+.cv-sw{width:40px;height:32px;border-radius:var(--r);border:1px solid var(--line2);flex:none}
+#dlg-conv .grid3{margin-top:6px}
+#dlg-conv .grid2{margin-top:6px}

@@ -32,7 +32,7 @@ const BLENDS = [['source-over', '표준'], ['multiply', '곱하기'], ['screen',
   ['color-dodge', '색상 닷지'], ['color-burn', '색상 번'], ['hard-light', '하드 라이트'], ['soft-light', '소프트 라이트'], ['difference', '차이'],
   ['exclusion', '제외'], ['hue', '색조'], ['saturation', '채도'], ['color', '색상'], ['luminosity', '광도']];
 
-const TYPE_NAME = { rect: '사각형', ellipse: '원', line: '선', path: '브러시', text: '텍스트', image: '이미지' };
+const TYPE_NAME = { frame: '인쇄 프레임', rect: '사각형', ellipse: '원', line: '선', path: '브러시', text: '텍스트', image: '이미지' };
 
 const TOOL_INFO = {
   select: ['이동 · 선택', '드래그: 이동 · Shift: 축 고정 · Alt+드래그: 복제 · 더블클릭: 텍스트 편집'],
@@ -48,6 +48,7 @@ const TOOL_INFO = {
 const TOOL_KEYS = { v: 'select', h: 'hand', c: 'crop', r: 'rect', o: 'ellipse', l: 'line', b: 'brush', t: 'text', i: 'eyedrop' };
 
 const IC = {
+  frame: '<svg viewBox="0 0 24 24"><path d="M7 3v18M17 3v18M3 7h18M3 17h18"/></svg>',
   rect: '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1"/></svg>',
   ellipse: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>',
   line: '<svg viewBox="0 0 24 24"><path d="M5 19L19 5"/></svg>',
@@ -95,7 +96,7 @@ const getL = id => S.doc.layers.find(l => l.id === id);
 const sel = () => S.sel.map(getL).filter(Boolean);
 
 function makeDoc(name = '제목 없음', bg = '#ffffff', transparent = true) {
-  return { name, background: bg, transparent, layers: [] };
+  return { name, background: bg, transparent, unit: 'px', dpi: 300, colorMode: 'rgb', layers: [] };
 }
 /* 보이는 모든 레이어를 감싸는 영역 (없으면 null) */
 function contentBox(ls = S.doc.layers.filter(l => l.visible)) { return ls.length ? unionBox(ls) : null; }
@@ -136,7 +137,7 @@ function distSeg(p, a, b) {
   return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
 }
 function hit(L, p) {
-  if (!L.visible || L.locked) return false;
+  if (!L.visible || L.locked || L.type === 'frame') return false;
   const lp = toLocal(L, p), tol = (COARSE ? 10 : 4) / S.view.zoom;
   if (L.flipX) lp.x = -lp.x;
   if (L.flipY) lp.y = -lp.y;
@@ -236,7 +237,7 @@ function drawLayer(c, L, k) {
     }
   };
   switch (L.type) {
-    case 'rect':
+    case 'rect': case 'frame':
       c.beginPath(); c.roundRect(x, y, w, h, Math.min(L.radius || 0, w / 2, h / 2)); doFill(); doStroke(); break;
     case 'ellipse':
       c.beginPath(); c.ellipse(0, 0, w / 2, h / 2, 0, 0, Math.PI * 2); doFill(); doStroke(); break;
@@ -344,6 +345,24 @@ function square(p, s = COARSE ? 11 : 7) {
 function drawOverlays() {
   const D = S.doc, z = S.view.zoom;
 
+  // 인쇄 프레임: 이름 라벨 + 재단선
+  S.frameLabels = [];
+  for (const L of D.layers) {
+    if (L.type !== 'frame' || !L.visible) continue;
+    const a = toScreen({ x: L.x, y: L.y }), on = S.sel.includes(L.id) || S.hover === L.id;
+    const tm = frameTrimMM(L), t = `${L.name}`, t2 = `  ${trimZeros(tm.w, 2)} × ${trimZeros(tm.h, 2)} mm`;
+    ctx.font = "600 11px 'IBM Plex Sans KR', sans-serif"; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+    const w1 = ctx.measureText(t).width; ctx.font = "400 11px 'IBM Plex Sans KR', sans-serif"; const w2 = ctx.measureText(t2).width;
+    ctx.font = "600 11px 'IBM Plex Sans KR', sans-serif"; ctx.fillStyle = on ? BLUE : THEME.mute; ctx.fillText(t, a.x, a.y - 8);
+    ctx.font = "400 11px 'IBM Plex Sans KR', sans-serif"; ctx.fillStyle = THEME.mute; ctx.fillText(t2, a.x + w1, a.y - 8);
+    S.frameLabels.push({ id: L.id, x: a.x, y: a.y - 24, w: w1 + w2, h: 17 });
+    const bl = (L.print?.bleed || 0) * L.print.dpi / MM_PER_IN;
+    if (bl > 0 && !L.rotation) {
+      const p1 = toScreen({ x: L.x + bl, y: L.y + bl }), p2 = toScreen({ x: L.x + L.w - bl, y: L.y + L.h - bl });
+      ctx.save(); ctx.setLineDash([5, 4]); ctx.strokeStyle = THEME.guide; ctx.lineWidth = 1;
+      ctx.strokeRect(Math.round(p1.x) + .5, Math.round(p1.y) + .5, Math.round(p2.x - p1.x), Math.round(p2.y - p1.y)); ctx.restore();
+    }
+  }
   // hover
   if (S.hover && !S.sel.includes(S.hover) && !S.drag) { const L = getL(S.hover); if (L) outline(L, BLUE, 1.5); }
   // selection
@@ -355,19 +374,21 @@ function drawOverlays() {
       ctx.strokeStyle = BLUE; ctx.lineWidth = 1; ctx.strokeRect(Math.round(a.x) + .5, Math.round(a.y) + .5, Math.round(c.x - a.x), Math.round(c.y - a.y));
       if (S.tool === 'select' && S.drag?.kind !== 'move' && ls.some(l => !l.locked)) {
         groupHandles().forEach(h => square(h));
-        const t = `${Math.round(b.x2 - b.x)} × ${Math.round(b.y2 - b.y)}`, px = (a.x + c.x) / 2;
+        const t = sizeLabel(b.x2 - b.x, b.y2 - b.y), px = (a.x + c.x) / 2;
         ctx.font = "600 10px 'JetBrains Mono', monospace"; const tw = ctx.measureText(t).width + 10;
         ctx.fillStyle = BLUE; ctx.beginPath(); ctx.roundRect(px - tw / 2, c.y + 8, tw, 17, 3); ctx.fill();
         ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(t, px, c.y + 16.5);
       }
     } else if (!ls[0].locked && (S.tool === 'select') && S.drag?.kind !== 'move') {
       const L = ls[0], rh = rotHandle(L);
-      ctx.beginPath(); ctx.moveTo(rh.from.x, rh.from.y); ctx.lineTo(rh.x, rh.y); ctx.strokeStyle = BLUE; ctx.stroke();
-      ctx.beginPath(); ctx.arc(rh.x, rh.y, 4.5, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); ctx.stroke();
+      if (L.type !== 'frame') {
+        ctx.beginPath(); ctx.moveTo(rh.from.x, rh.from.y); ctx.lineTo(rh.x, rh.y); ctx.strokeStyle = BLUE; ctx.stroke();
+        ctx.beginPath(); ctx.arc(rh.x, rh.y, 4.5, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); ctx.stroke();
+      }
       handlesFor(L).forEach(h => square(h));
       // size label
       const b = aabb(L), p = toScreen({ x: (b.x + b.x2) / 2, y: b.y2 });
-      const t = `${Math.round(L.w)} × ${Math.round(L.h)}`;
+      const t = sizeLabel(L.w, L.h, lenDpi(L));
       ctx.font = "600 10px 'IBM Plex Sans KR', sans-serif"; const tw = ctx.measureText(t).width + 10;
       ctx.fillStyle = BLUE; ctx.beginPath(); ctx.roundRect(p.x - tw / 2, p.y + 8, tw, 17, 3); ctx.fill();
       ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(t, p.x, p.y + 16.5);
@@ -545,7 +566,7 @@ function loadProjectText(text) {
   try {
     const o = JSON.parse(text);
     if (!o.doc || !Array.isArray(o.doc.layers)) throw 0;
-    S.doc = o.doc; S.assets = Object.assign(S.assets, o.assets || {}); S.sel = [];
+    S.doc = normDoc(o.doc); S.assets = Object.assign(S.assets, o.assets || {}); S.sel = [];
     for (const id in o.assets || {}) { images.delete(id); ensureAsset(id); }
     resetHistory(); zoomFit(); autosave(); updateUI(); toast('프로젝트를 열었습니다');
   } catch (e) { toast('프로젝트 파일을 읽을 수 없습니다'); }
@@ -564,25 +585,39 @@ function renderTo(scale, area, opts = {}) {
   S.editing = ed;
   return c;
 }
-const EX = { fmt: 'png' };
+const EX = { fmt: 'png', pdfcs: 'cmyk' };
 function exportSpec() {
   const scope = $('input[name=exscope]:checked').value;
   const scale = +$('#ex-scale').value;
   const D = S.doc;
+  const paper = EX.fmt === 'jpeg' || EX.fmt === 'pdf';  // JPG·PDF는 투명이 없으니 흰 바탕
   if (scope === 'sel' && S.sel.length) {
-    const b = unionBox(sel());
-    return { scale, area: { x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y }, opts: { only: [...S.sel], bg: EX.fmt === 'jpeg' ? '#ffffff' : null } };
+    const ls = sel(), b = unionBox(ls), frames = ls.filter(l => l.type === 'frame');
+    const fr = ls.length === 1 && frames.length ? ls[0] : null;
+    return {
+      scale, frame: fr, dpi: fr ? fr.print.dpi : docDpi(), area: { x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y },
+      // 프레임을 내보내면 그 영역 안의 모든 레이어가 함께 나옴
+      opts: { only: frames.length ? null : [...S.sel], bg: paper ? '#ffffff' : null },
+    };
   }
-  const bg = !D.transparent ? D.background : (EX.fmt === 'jpeg' ? '#ffffff' : null);
+  const bg = !D.transparent ? D.background : (paper ? '#ffffff' : null);
   const b = contentBox() || { x: 0, y: 0, x2: 1, y2: 1 };
-  return { scale, area: { x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y }, opts: { bg } };
+  return { scale, dpi: docDpi(), area: { x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y }, opts: { bg } };
 }
 function updateExport() {
   $$('#ex-fmt button').forEach(b => b.classList.toggle('on', b.dataset.fmt === EX.fmt));
-  $('#ex-q-row').style.display = EX.fmt === 'png' ? 'none' : '';
+  $('#ex-q-row').style.display = EX.fmt === 'png' || EX.fmt === 'pdf' ? 'none' : '';
+  $('#ex-pdf-row').style.display = EX.fmt === 'pdf' ? '' : 'none';
+  $('#ex-bg-row').style.display = EX.fmt === 'pdf' ? 'none' : '';
+  $$('#ex-pdfcs button').forEach(b => b.classList.toggle('on', b.dataset.pdfcs === EX.pdfcs));
   $('#ex-q-out').textContent = Math.round($('#ex-q').value * 100);
   const sp = exportSpec(), w = Math.round(sp.area.w * sp.scale), h = Math.round(sp.area.h * sp.scale);
-  $('#ex-info').textContent = `${w} × ${h} px · ${EX.fmt === 'jpeg' ? 'JPG' : EX.fmt.toUpperCase()}` + (w * h > 1.6e8 ? ' · 너무 커서 실패할 수 있어요' : '');
+  if (EX.fmt === 'pdf') {
+    const mw = pxToMM(sp.area.w, sp.dpi), mh = pxToMM(sp.area.h, sp.dpi);
+    $('#ex-info').textContent = `종이 ${trimZeros(mw, 2)} × ${trimZeros(mh, 2)} mm · ${trimZeros(sp.dpi * sp.scale, 1)} dpi · ${w} × ${h} px · ${EX.pdfcs === 'cmyk' ? 'CMYK' : 'RGB'}`
+      + (sp.frame && sp.frame.print.bleed ? ` · 재단 여백 ${sp.frame.print.bleed}mm 포함` : '') + (w * h > 1.6e8 ? ' · 너무 커서 실패할 수 있어요' : '');
+  } else
+  $('#ex-info').textContent = `${w} × ${h} px · ${EX.fmt === 'jpeg' ? 'JPG' : EX.fmt.toUpperCase()}` + (isMM() ? ` · ${trimZeros(pxToMM(sp.area.w, sp.dpi), 2)} × ${trimZeros(pxToMM(sp.area.h, sp.dpi), 2)} mm @${sp.dpi}dpi` : '') + (w * h > 1.6e8 ? ' · 너무 커서 실패할 수 있어요' : '');
   const ps = Math.min(184 / sp.area.w, 184 / sp.area.h);
   const pc = renderTo(ps, sp.area, sp.opts), dst = $('#ex-prev');
   dst.width = pc.width; dst.height = pc.height; dst.getContext('2d').drawImage(pc, 0, 0);
@@ -598,9 +633,19 @@ function openExport() {
   updateExport();
   $('#dlg-export').showModal();
 }
-function doExport() {
+async function doExport() {
   const sp = exportSpec();
   const c = renderTo(sp.scale, sp.area, sp.opts);
+  if (EX.fmt === 'pdf') {
+    const name = safeName($('#ex-name').value) + (EX.pdfcs === 'cmyk' ? '_CMYK' : '') + '.pdf';
+    try {
+      toast('PDF 만드는 중…');
+      const wPt = sp.area.w / sp.dpi * 72, hPt = sp.area.h / sp.dpi * 72;
+      const bleedPt = sp.frame ? (sp.frame.print.bleed || 0) / MM_PER_IN * 72 : 0;
+      download(await buildPDF(c, wPt, hPt, EX.pdfcs, bleedPt, cmykColorMap()), name); toast(`${name} 저장됨`);
+    } catch (e) { console.error(e); toast('PDF 만들기 실패 — 배율을 줄여보세요'); }
+    return;
+  }
   const ext = EX.fmt === 'jpeg' ? 'jpg' : EX.fmt;
   const name = safeName($('#ex-name').value) + (sp.scale !== 1 ? `@${sp.scale}x` : '') + '.' + ext;
   c.toBlob(b => { if (!b) { toast('내보내기 실패 — 배율을 줄여보세요'); return; } download(b, name); toast(`${name} 저장됨`); },
@@ -848,7 +893,7 @@ function snapMove(box, dx, dy) {
   const thr = 6 / S.view.zoom, D = S.doc;
   const xs = [], ys = [];
   for (const L of D.layers) {
-    if (!L.visible || S.sel.includes(L.id)) continue;
+    if (!L.visible || (S.moveIds ? S.moveIds.has(L.id) : S.sel.includes(L.id))) continue;
     const b = aabb(L); xs.push(b.x, (b.x + b.x2) / 2, b.x2); ys.push(b.y, (b.y + b.y2) / 2, b.y2);
   }
   const best = (targets, ms) => {
@@ -863,14 +908,15 @@ function snapMove(box, dx, dy) {
   return [dx, dy];
 }
 function handleAt(L, sp) {
+  const noRot = L.type === 'frame';  // 인쇄 프레임은 회전하지 않음
   const rh = rotHandle(L);
-  if (Math.hypot(sp.x - rh.x, sp.y - rh.y) < HS + 3) return 'rot';
+  if (!noRot && Math.hypot(sp.x - rh.x, sp.y - rh.y) < HS + 3) return 'rot';
   for (const h of handlesFor(L)) if (Math.abs(sp.x - h.x) < HS && Math.abs(sp.y - h.y) < HS) return [h.hx, h.hy];
   // 모서리 바깥쪽 가까이 = 회전 (Figma 방식)
   for (const h of handlesFor(L)) {
     if (!h.hx || !h.hy) continue;
     const d = Math.hypot(sp.x - h.x, sp.y - h.y);
-    if (d >= HS && d < HS + 12 && !hit(L, toDoc(sp))) return 'rot';
+    if (!noRot && d >= HS && d < HS + 12 && !hit(L, toDoc(sp))) return 'rot';
   }
   return null;
 }
@@ -1020,7 +1066,12 @@ cv.addEventListener('pointerdown', e => {
           }
         }
       }
-      const L = topHit(p);
+      let L = topHit(p);
+      const lab = (S.frameLabels || []).find(r => sp.x >= r.x && sp.x <= r.x + r.w && sp.y >= r.y && sp.y <= r.y + r.h);
+      if (!L && lab) L = getL(lab.id);
+      // 이미 선택한 프레임 안쪽 빈 곳을 끌면 프레임 이동
+      if (!L) L = sel().find(l => l.type === 'frame' && !l.locked && p.x >= l.x && p.x <= l.x + l.w && p.y >= l.y && p.y <= l.y + l.h) || null;
+      if (L && L.locked) L = null;
       if (L) {
         let clickId = null;
         if (e.shiftKey) {
@@ -1028,7 +1079,18 @@ cv.addEventListener('pointerdown', e => {
         } else if (!S.sel.includes(L.id)) S.sel = [L.id];
         else clickId = L.id;
         if (e.altKey && S.sel.length) dup(0);
-        S.drag = { kind: 'move', start: p, orig: sel().filter(l => !l.locked).map(l => ({ id: l.id, x: l.x, y: l.y })), moved: false, clickId, dupd: e.altKey };
+        const moving = sel().filter(l => !l.locked);
+        // 프레임을 옮기면 그 안에 놓인 레이어도 함께 (Figma처럼)
+        for (const F of moving.filter(l => l.type === 'frame')) {
+          const fb = aabb(F);
+          for (const l of S.doc.layers) {
+            if (l.type === 'frame' || l.locked || moving.includes(l)) continue;
+            const b = aabb(l);
+            if (b.x >= fb.x - .5 && b.y >= fb.y - .5 && b.x2 <= fb.x2 + .5 && b.y2 <= fb.y2 + .5) moving.push(l);
+          }
+        }
+        S.moveIds = new Set(moving.map(l => l.id));
+        S.drag = { kind: 'move', start: p, orig: moving.map(l => ({ id: l.id, x: l.x, y: l.y })), moved: false, clickId, dupd: e.altKey };
         S.drag.box = unionBox(sel());
       } else {
         if (!e.shiftKey) S.sel = [];
@@ -1088,7 +1150,8 @@ window.addEventListener('pointermove', e => {
       } else if (S.sel.length > 1) {
         const h = groupHandleAt(sp); if (h) cur = resizeCursor(h[0], h[1], 0);
       }
-      const hv = topHit(p); const id = hv ? hv.id : null;
+      const hv = topHit(p), lb = (S.frameLabels || []).find(r => sp.x >= r.x && sp.x <= r.x + r.w && sp.y >= r.y && sp.y <= r.y + r.h);
+      const id = hv ? hv.id : lb ? lb.id : null;
       if (id !== S.hover) { S.hover = id; draw(); }
       setCursor(cur);
     } else if (S.tool === 'crop' && S.crop) {
@@ -1146,7 +1209,9 @@ window.addEventListener('pointermove', e => {
       S.marquee = m;
       const hits = S.doc.layers.filter(l => {
         if (!l.visible || l.locked) return false;
-        const b = aabb(l); return b.x < m.x + m.w && b.x2 > m.x && b.y < m.y + m.h && b.y2 > m.y;
+        const b = aabb(l);
+        if (l.type === 'frame') return b.x >= m.x && b.y >= m.y && b.x2 <= m.x + m.w && b.y2 <= m.y + m.h;  // 프레임은 완전히 감쌀 때만
+        return b.x < m.x + m.w && b.x2 > m.x && b.y < m.y + m.h && b.y2 > m.y;
       }).map(l => l.id);
       S.sel = [...new Set([...d.base, ...hits])];
       break;
@@ -1179,7 +1244,7 @@ window.addEventListener('pointermove', e => {
 
 window.addEventListener('pointerup', e => {
   const d = S.drag; if (!d) return;
-  S.drag = null; S.guides = [];
+  S.drag = null; S.guides = []; S.moveIds = null;
   const L = d.id ? getL(d.id) : null;
   switch (d.kind) {
     case 'pan': setCursor(); break;
@@ -1227,7 +1292,7 @@ function pickColor(sp) {
     ls.forEach(L => { if (L.type === 'path' || L.type === 'line') L.stroke = hex; else if (L.type !== 'image') { L.fill = hex; L.fillOn = true; } });
     commit();
   } else { S.fill = hex; S.textColor = hex; S.brushColor = hex; syncOptions(); }
-  toast(`색상 ${hex.toUpperCase()}`);
+  toast(`색상 ${hex.toUpperCase()}` + (S.doc.colorMode === 'cmyk' ? ` · ${fmtCmyk(rgbToCmyk(...hexToRgb(hex)))}` : ''));
 }
 
 /* ---------------- text editing ---------------- */
@@ -1291,6 +1356,7 @@ window.addEventListener('keydown', e => {
   if (e.shiftKey && k === 'v') { flip('flipY'); return; }
   if (e.shiftKey && e.code === 'Digit2') { zoomSel(); return; }
   if (e.shiftKey && e.code === 'Digit1') { zoomFit(); return; }
+  if (k === 'f') { openPrint(); return; }
   if (TOOL_KEYS[k]) { setTool(TOOL_KEYS[k]); return; }
   if (S.tool === 'brush' && (k === '[' || k === ']')) { S.brushSize = clamp(S.brushSize + (k === ']' ? 2 : -2), 1, 400); syncOptions(); return; }
   switch (e.key) {
@@ -1359,6 +1425,7 @@ cv.addEventListener('contextmenu', e => {
     + it('front', '맨 앞으로', 'Ctrl ⇧ ]') + it('forward', '앞으로', 'Ctrl ]') + it('backward', '뒤로', 'Ctrl [') + it('back', '맨 뒤로', 'Ctrl ⇧ [') + '<hr>'
     + it('flipX', '좌우 반전', '⇧ H') + it('flipY', '상하 반전', '⇧ V')
     + (img ? '<hr>' + it('cropTool', '자르기', 'C', S.sel.length === 1) + it('imgNatural', '원본 크기로') + (sel().some(l => l.crop) ? it('uncrop', '자르기 해제') : '') : '')
+    + (sel().some(l => l.type === 'frame') ? '<hr>' + it('exportFramePDF', 'PDF로 내보내기 (인쇄용)') + it('frameRotate', '가로 ↔ 세로') : '')
     + '<hr>' + it('imageSize', '크기 조정…', 'Ctrl Alt I') + it('zoomSel', '선택 영역 확대', '⇧ 2')
     : it('paste', '붙여넣기', 'Ctrl V') + it('place', '이미지 가져오기…') + it('selectAll', '모두 선택', 'Ctrl A') + '<hr>'
     + it('imageSize', '크기 조정…') + it('zoomFit', '전체 보기', '⇧ 1');
@@ -1374,6 +1441,8 @@ const A = {
   front, forward, backward, back, flipX: () => flip('flipX'), flipY: () => flip('flipY'),
   imageSize: openSize, cropTool: () => setTool('crop'), cropApply, cropCancel, uncrop,
   zoomFit, zoom100: () => zoomAt(1), zoomIn, zoomOut,
+  printTemplate: openPrint, converter: () => openConverter(), frameRotate, toggleUnit: () => { S.doc.unit = isMM() ? 'px' : 'mm'; commit(); toast(isMM() ? `단위: mm (${docDpi()} dpi 기준)` : '단위: px'); },
+  exportFramePDF: () => { openExport(); if (S.sel.length) { $('#ex-scope-sel').checked = true; EX.fmt = 'pdf'; updateExport(); } },
   zoomSel, toggleLeft: () => togglePanel('left'), toggleRight: () => togglePanel('right'), closePanels,
   toggleLock: () => { const ls = sel(); if (!ls.length) return; const v = !ls[0].locked; ls.forEach(l => l.locked = v); commit(); toast(v ? '잠금' : '잠금 해제'); },
   toggleVis: () => { const ls = sel(); if (!ls.length) return; const v = !ls[0].visible; ls.forEach(l => l.visible = v); commit(); },
@@ -1423,6 +1492,7 @@ $('#ex-fmt').addEventListener('click', e => { const b = e.target.closest('[data-
 $('#dlg-export').addEventListener('change', updateExport);
 $('#ex-q').addEventListener('input', () => $('#ex-q-out').textContent = Math.round($('#ex-q').value * 100));
 $('#ex-ok').addEventListener('click', doExport);
+$('#ex-pdfcs').addEventListener('click', e => { const b = e.target.closest('[data-pdfcs]'); if (b) { EX.pdfcs = b.dataset.pdfcs; updateExport(); } });
 $('#ex-transparent').addEventListener('change', e => { S.doc.transparent = e.target.checked; autosave(); updateExport(); });
 $('#ex-bg').addEventListener('input', e => { S.doc.background = e.target.value; S.doc.transparent = false; $('#ex-transparent').checked = false; autosave(); updateExport(); });
 
@@ -1460,9 +1530,10 @@ function setVal(o, p, v) { const ks = p.split('.'), last = ks.pop(); const t = k
 const TEXT_PROPS = new Set(['fontSize', 'fontFamily', 'fontWeight', 'italic', 'lineHeight', 'letterSpacing', 'text', 'align']);
 
 const F = {
-  num: (lab, prop, o = {}) => `<label class="f"><span class="scrub" title="좌우로 드래그해서 조절">${lab}</span><input type="number" data-prop="${prop}" step="${o.step ?? 1}"${o.min != null ? ` min="${o.min}"` : ''}${o.max != null ? ` max="${o.max}"` : ''}${o.scale ? ` data-scale="${o.scale}"` : ''}></label>`,
+  num: (lab, prop, o = {}) => `<label class="f"><span class="scrub" title="좌우로 드래그해서 조절">${lab}</span><input type="number" data-prop="${prop}" step="${o.len && isMM() ? .1 : (o.step ?? 1)}"${o.len ? ' data-len' : ''}${o.min != null ? ` min="${o.min}"` : ''}${o.max != null ? ` max="${o.max}"` : ''}${o.scale ? ` data-scale="${o.scale}"` : ''}></label>`,
   range: (lab, prop, min, max, step = 1, unit = '', scale = '') => `<label class="r"><span>${lab}</span><input type="range" data-prop="${prop}" min="${min}" max="${max}" step="${step}"${scale ? ` data-scale="${scale}"` : ''}><output data-out="${prop}" data-unit="${unit}"${scale ? ` data-scale="${scale}"` : ''}></output></label>`,
-  color: prop => `<span class="clr"><input type="color" data-prop="${prop}"><input type="text" class="hex" data-prop="${prop}" data-hex maxlength="7" spellcheck="false"></span>`,
+  color: prop => `<span class="clr"><input type="color" data-prop="${prop}"><input type="text" class="hex" data-prop="${prop}" data-hex maxlength="7" spellcheck="false"></span>`
+    + (S.doc.colorMode === 'cmyk' ? `<div class="cmyk" data-cmyk="${prop}">${['C', 'M', 'Y', 'K'].map((c, i) => `<label class="f"><span>${c}</span><input type="number" min="0" max="100" step="1" data-cmykch="${i}"></label>`).join('')}</div>` : ''),
   check: (prop, lab = '') => `<label class="chk"><input type="checkbox" data-prop="${prop}">${lab}</label>`,
   select: (prop, opts) => `<select data-prop="${prop}" style="width:100%">${opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select>`,
   seg: (prop, opts) => `<div class="seg">${opts.map(([v, l, t]) => `<button type="button" data-setprop="${prop}" data-val="${v}" title="${t || ''}">${l}</button>`).join('')}</div>`,
@@ -1470,7 +1541,7 @@ const F = {
 let propsKey = '';
 function renderProps() {
   const ls = sel(), L = ls[0], D = S.doc;
-  const key = ls.length ? ls.map(l => l.id + l.type + (l.locked ? 'L' : '') + (l.visible ? '' : 'H') + (l.crop ? 'C' : '')).join() : 'doc' + S.doc.layers.length;
+  const key = (ls.length ? ls.map(l => l.id + l.type + (l.locked ? 'L' : '') + (l.visible ? '' : 'H') + (l.crop ? 'C' : '')).join() : 'doc' + S.doc.layers.length) + (S.doc.unit || 'px') + (S.doc.colorMode || 'rgb');
   if (key === propsKey && $('#props').children.length) { syncProps(); return; }
   propsKey = key;
   let h = '';
@@ -1482,6 +1553,11 @@ function renderProps() {
       <button class="btn full" data-action="place">이미지 가져오기…</button></div>
     ${cb ? `<div class="sec"><h4>전체 영역</h4><p class="muted" style="margin:0 0 8px" id="cbsize"></p>
       <div class="btnrow"><button class="btn" data-action="zoomFit">전체 보기</button><button class="btn" data-action="imageSize">크기 조정…</button></div></div>` : ''}
+    <div class="sec"><h4>인쇄 · 단위</h4>
+      <div class="row"><span class="lbl">단위</span>${F.seg('doc.unit', [['px', 'px'], ['mm', 'mm']])}<label class="f" style="width:96px"><span>dpi</span><input type="number" min="1" max="2400" step="1" data-prop="doc.dpi"></label></div>
+      <div class="row"><span class="lbl">색상 값</span>${F.seg('doc.colorMode', [['rgb', 'RGB'], ['cmyk', 'CMYK']])}</div>
+      <div class="btnrow" style="margin-top:8px"><button class="btn" data-action="printTemplate">인쇄물 템플릿…</button><button class="btn" data-action="converter">변환기…</button></div>
+    </div>
     <div class="sec"><h4>내보낼 때 배경 ${F.check('doc.transparent', '투명')}</h4>${F.color('doc.background')}</div>
     <div class="sec"><h4>내보내기</h4><button class="btn full" data-action="export">PNG · JPG · WEBP 내보내기</button></div>`;
   } else {
@@ -1500,14 +1576,25 @@ function renderProps() {
       ${ls.length >= 3 ? `<button data-action="dh" title="가로 간격 균등">${IC.dh}</button><button data-action="dv" title="세로 간격 균등">${IC.dv}</button>` : ''}
     </div></div>`;
     if (one) {
-      h += `<div class="sec"><h4>위치 · 크기</h4>
-        <div class="grid2">${F.num('X', 'x')}${F.num('Y', 'y')}</div>
-        ${L.type !== 'text' ? `<div class="row" style="gap:6px">${F.num('W', 'w', { min: 1 })}<button class="linkbtn ${S.lockRatio ? 'on' : ''}" data-action="lockRatio" title="비율 고정">${IC.link}</button>${F.num('H', 'h', { min: 1 })}</div>` : ''}
-        <div class="row" style="gap:6px">${F.num('↻', 'rotation', { step: 1 })}
+      h += `<div class="sec"><h4>위치 · 크기 <span class="unit-tag">${isMM() ? `mm · ${lenDpi(L)}dpi` : 'px'}</span></h4>
+        <div class="grid2">${F.num('X', 'x', { len: 1 })}${F.num('Y', 'y', { len: 1 })}</div>
+        ${L.type !== 'text' ? `<div class="row" style="gap:6px">${F.num('W', 'w', { min: 0, len: 1 })}<button class="linkbtn ${S.lockRatio ? 'on' : ''}" data-action="lockRatio" title="비율 고정">${IC.link}</button>${F.num('H', 'h', { min: 0, len: 1 })}</div>` : ''}
+        <div class="row" style="gap:6px">${L.type === 'frame' ? '' : F.num('↻', 'rotation', { step: 1 })}
           <div class="iconbtns"><button data-action="flipX" title="좌우 반전">${IC.fx}</button><button data-action="flipY" title="상하 반전">${IC.fy}</button></div></div>
       </div>`;
     } else {
       h += `<div class="sec"><h4>변형</h4><div class="iconbtns" style="justify-content:flex-start"><button data-action="flipX" title="좌우 반전">${IC.fx}</button><button data-action="flipY" title="상하 반전">${IC.fy}</button></div></div>`;
+    }
+    if (one && L.type === 'frame') {
+      h += `<div class="sec"><h4>인쇄 규격</h4>
+        <div class="frsize" id="fr-size"></div>
+        <div class="grid2" style="margin-top:8px">
+          <label class="f"><span>해상도</span><select data-frame="dpi">${[72, 96, 150, 200, 300, 350, 400, 600].map(v => `<option value="${v}">${v} dpi</option>`).join('')}${[72, 96, 150, 200, 300, 350, 400, 600].includes(L.print.dpi) ? '' : `<option value="${L.print.dpi}">${L.print.dpi} dpi</option>`}</select></label>
+          <label class="f"><span>재단 여백</span><input type="number" min="0" max="50" step="0.5" data-frame="bleed"></label>
+        </div>
+        <p class="muted" id="fr-px" style="margin:8px 0"></p>
+        <div class="btnrow"><button class="btn" data-action="frameRotate">가로 ↔ 세로</button><button class="btn" data-action="exportFramePDF">PDF 내보내기</button><button class="btn" data-action="exportSel">PNG · JPG</button></div>
+      </div>`;
     }
     h += `<div class="sec"><h4>레이어</h4>${F.range('불투명도', 'opacity', 0, 100, 1, '%', 100)}
       <div class="row"><span class="lbl">혼합</span>${F.select('blend', BLENDS)}</div></div>`;
@@ -1520,7 +1607,7 @@ function renderProps() {
         ${one ? `<textarea class="textcontent" data-prop="text" rows="2"></textarea>` : ''}
       </div>`;
     }
-    if (only('rect', 'ellipse', 'text')) h += `<div class="sec"><h4>채우기 ${F.check('fillOn')}</h4>${F.color('fill')}</div>`;
+    if (only('rect', 'ellipse', 'text', 'frame')) h += `<div class="sec"><h4>${only('frame') ? '종이 색' : '채우기'} ${F.check('fillOn')}</h4>${F.color('fill')}</div>`;
     if (only('rect', 'ellipse', 'text', 'image')) {
       h += `<div class="sec"><h4>선 ${F.check('strokeOn')}</h4><div class="row">${F.color('stroke')}<div style="width:80px">${F.num('두께', 'strokeWidth', { min: 0, step: .5 })}</div></div></div>`;
     }
@@ -1562,7 +1649,10 @@ function syncProps() {
     if (path === 'cap' && v == null) v = 'round';
     if (inp.dataset.scale) v = v * +inp.dataset.scale;
     if (inp.type === 'checkbox') inp.checked = !!v;
-    else if (inp.type === 'number') inp.value = v == null ? '' : Math.round(v * 100) / 100;
+    else if (inp.type === 'number') {
+      if (v != null && inp.dataset.len != null && isMM()) v = pxToMM(v, lenDpi(obj));
+      inp.value = v == null ? '' : Math.round(v * 100) / 100;
+    }
     else if (inp.type === 'color') inp.value = v || '#000000';
     else if (inp.dataset.hex != null) inp.value = (v || '').toUpperCase();
     else inp.value = v ?? '';
@@ -1572,14 +1662,33 @@ function syncProps() {
     let v = getVal(L, path); if (o.dataset.scale) v *= +o.dataset.scale;
     o.textContent = (Math.round(v * 10) / 10) + (o.dataset.unit || '');
   });
+  $$('#props .cmyk').forEach(row => {
+    const path = row.dataset.cmyk, isDoc = path.startsWith('doc.'), obj = isDoc ? S.doc : L; if (!obj) return;
+    const p2 = isDoc ? path.slice(4) : path, v = getCmyk(obj, p2, getVal(obj, p2) || '#000000');
+    row.querySelectorAll('input').forEach((i, k) => { if (i !== document.activeElement) i.value = trimZeros(v[k], 1); });
+  });
+  if (L && L.type === 'frame' && $('#fr-size')) {
+    const tm = frameTrimMM(L), d = L.print.dpi, pn = presetName(tm.w, tm.h);
+    $('#fr-size').innerHTML = `<b>${esc(pn || '사용자 지정')}</b> ${trimZeros(tm.w, 2)} × ${trimZeros(tm.h, 2)} mm`;
+    $('#fr-px').textContent = `출력 ${Math.round(L.w)} × ${Math.round(L.h)} px · ${d} dpi` + (L.print.bleed ? ` · 재단 여백 포함 ${trimZeros(tm.w + 2 * L.print.bleed, 2)} × ${trimZeros(tm.h + 2 * L.print.bleed, 2)} mm` : '');
+    const ds = $('[data-frame=dpi]'), bs = $('[data-frame=bleed]');
+    if (ds && ds !== document.activeElement) ds.value = String(d);
+    if (bs && bs !== document.activeElement) bs.value = L.print.bleed || 0;
+  }
   $$('#props [data-setprop]').forEach(b => {
-    if (!L) return; let v = getVal(L, b.dataset.setprop); if (b.dataset.setprop === 'cap' && v == null) v = 'round';
-    b.classList.toggle('on', String(!!v === v ? v : v) === b.dataset.val);
+    const dp = b.dataset.setprop.startsWith('doc.'), o = dp ? S.doc : L;
+    if (!o) return; let v = getVal(o, dp ? b.dataset.setprop.slice(4) : b.dataset.setprop);
+    if (dp && v == null) v = { 'doc.unit': 'px', 'doc.colorMode': 'rgb' }[b.dataset.setprop]; if (b.dataset.setprop === 'cap' && v == null) v = 'round';
+    b.classList.toggle('on', String(v) === b.dataset.val);
   });
 }
 function readVal(t) {
   if (t.type === 'checkbox') return t.checked;
-  if (t.type === 'number' || t.type === 'range') { const v = parseFloat(t.value); return isFinite(v) ? v / (+t.dataset.scale || 1) : null; }
+  if (t.type === 'number' || t.type === 'range') {
+    const v = parseFloat(t.value); if (!isFinite(v)) return null;
+    if (t.dataset.len != null && isMM()) return mmToPx(v, lenDpi(sel()[0]));
+    return v / (+t.dataset.scale || 1);
+  }
   if (t.dataset.hex != null) { let v = t.value.trim(); if (!v.startsWith('#')) v = '#' + v; return /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : null; }
   return t.value;
 }
@@ -1587,8 +1696,10 @@ function applyProp(path, v) {
   if (v == null) return;
   if (path.startsWith('doc.')) {
     const k = path.slice(4);
-    if (k === 'width' || k === 'height') v = Math.max(1, Math.round(v));
-    S.doc[k] = v; updateStatus(); draw(); return;
+    if (k === 'dpi') { v = clamp(Math.round(v), 1, 2400); }
+    S.doc[k] = v; updateStatus(); draw();
+    if (k === 'unit' || k === 'colorMode') { propsKey = ''; renderProps(); }
+    return;
   }
   for (const L of sel()) {
     if (path === 'w' || path === 'h') {
@@ -1606,7 +1717,23 @@ function applyProp(path, v) {
 }
 const props = $('#props');
 props.addEventListener('input', e => {
-  const t = e.target, path = t.dataset.prop; if (!path) return;
+  const t = e.target;
+  if (t.dataset.cmykch != null) {
+    const row = t.closest('.cmyk'), path = row.dataset.cmyk;
+    const vals = [...row.querySelectorAll('input')].map(i => clamp(parseFloat(i.value) || 0, 0, 100));
+    const hex = cmykToHex(vals), isDoc = path.startsWith('doc.');
+    applyProp(path, hex);
+    for (const o of isDoc ? [S.doc] : sel()) setCmyk(o, isDoc ? path.slice(4) : path, vals);
+    const box = row.previousElementSibling; if (box) { box.querySelector('input[type=color]').value = hex; box.querySelector('.hex').value = hex.toUpperCase(); }
+    return;
+  }
+  if (t.dataset.frame) {
+    const L = sel()[0]; if (!L || L.type !== 'frame') return;
+    const v = parseFloat(t.value); if (!isFinite(v)) return;
+    setFramePrint(L, t.dataset.frame === 'dpi' ? { dpi: clamp(Math.round(v), 1, 2400) } : { bleed: clamp(v, 0, 50) });
+    scheduleSync(); draw(); return;
+  }
+  const path = t.dataset.prop; if (!path) return;
   applyProp(path, readVal(t));
   if (t.type === 'range') { const o = t.parentElement.querySelector('output'); if (o) o.textContent = Math.round(parseFloat(t.value) * 10) / 10 + (o.dataset.unit || ''); }
   if (t.type === 'color') { const hx = t.parentElement.querySelector('.hex'); if (hx) hx.value = t.value.toUpperCase(); }
@@ -1615,7 +1742,7 @@ props.addEventListener('input', e => {
 });
 props.addEventListener('change', e => {
   const t = e.target;
-  if (t.dataset.prop) commit();
+  if (t.dataset.prop || t.dataset.cmykch != null || t.dataset.frame) commit();
 });
 props.addEventListener('click', e => {
   const b = e.target.closest('[data-setprop]'); if (!b) return;
@@ -1714,8 +1841,9 @@ function updateStatus() {
   const D = S.doc;
   $('#st-zoom').textContent = Math.round(S.view.zoom * 100) + '%';
   const sb = S.sel.length ? unionBox(sel()) : null;
-  $('#st-size').textContent = sb ? `${Math.round(sb.x2 - sb.x)} × ${Math.round(sb.y2 - sb.y)}px` : `레이어 ${D.layers.length}개`;
+  $('#st-size').textContent = sb ? sizeLabel(sb.x2 - sb.x, sb.y2 - sb.y) + (isMM() ? '' : 'px') : `레이어 ${D.layers.length}개`;
   $('#docsize').textContent = `레이어 ${D.layers.length}`;
+  $('#st-unit').textContent = isMM() ? `mm · ${docDpi()}dpi` : 'px';
   const n = S.sel.length;
   $('#st-tool').textContent = TOOL_INFO[S.tool][0] + (n ? ` · ${n === 1 ? (getL(S.sel[0])?.name || '') : n + '개 선택'}` : '');
   if (document.activeElement !== $('#docname')) $('#docname').value = D.name;
@@ -1729,10 +1857,284 @@ $('#docname').addEventListener('input', e => { S.doc.name = e.target.value; draw
 $('#docname').addEventListener('change', () => { if (!S.doc.name.trim()) S.doc.name = '제목 없음'; commit(); });
 $('#docname').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
 
+/* =========================================================
+   인쇄 · 단위 · 색상
+   - px ↔ mm : mm = px × 25.4 ÷ dpi (내부는 항상 px 실수값, 반올림은 화면 표시와 최종 픽셀 출력에서만)
+   - RGB ↔ CMYK : 표준 변환식 (K = 1 − max(R,G,B), C = (1 − R − K) ÷ (1 − K) …)
+     직접 입력한 CMYK 값은 레이어에 그대로 보관해서 다시 열어도, PDF로 내보내도 그 값이 유지됨
+   - 인쇄 프레임 : ISO 216(A·B), JIS B, ANSI, ISO 7810 등 규격 치수(mm)를 그대로 사용
+   ========================================================= */
+const MM_PER_IN = 25.4;
+const docDpi = () => S.doc.dpi || 300;
+const pxToMM = (px, dpi = docDpi()) => px * MM_PER_IN / dpi;
+const mmToPx = (mm, dpi = docDpi()) => mm * dpi / MM_PER_IN;
+const isMM = () => S.doc.unit === 'mm';
+const lenDpi = L => (L && L.type === 'frame' && L.print) ? L.print.dpi : docDpi();
+function trimZeros(v, d) {
+  const r = Math.round(v * 10 ** d) / 10 ** d;
+  return (Object.is(r, -0) ? 0 : r).toFixed(d).replace(/\.?0+$/, '');
+}
+function sizeLabel(w, h, dpi = docDpi()) {
+  return isMM() ? `${trimZeros(pxToMM(w, dpi), 2)} × ${trimZeros(pxToMM(h, dpi), 2)} mm` : `${Math.round(w)} × ${Math.round(h)}`;
+}
+function normDoc(d) {
+  if (!d.unit) d.unit = 'px';
+  if (!d.dpi) d.dpi = 300;
+  if (!d.colorMode) d.colorMode = 'rgb';
+  return d;
+}
+
+/* ---- color ---- */
+const hexToRgb = h => { const n = parseInt((h || '#000000').slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
+const rgbToHex = (r, g, b) => '#' + [r, g, b].map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
+function rgbToCmyk(r, g, b) {
+  const mx = Math.max(r, g, b);
+  if (mx === 0) return [0, 0, 0, 100];
+  return [(mx - r) / mx * 100, (mx - g) / mx * 100, (mx - b) / mx * 100, (1 - mx / 255) * 100];
+}
+function cmykToRgb(c, m, y, k) {
+  const K = 1 - k / 100;
+  return [255 * (1 - c / 100) * K, 255 * (1 - m / 100) * K, 255 * (1 - y / 100) * K];
+}
+const cmykToHex = v => rgbToHex(...cmykToRgb(...v));
+const fmtCmyk = v => `C${trimZeros(v[0], 1)} M${trimZeros(v[1], 1)} Y${trimZeros(v[2], 1)} K${trimZeros(v[3], 1)}`;
+/* 직접 입력한 CMYK가 지금 색과 같으면 그 값을, 아니면 계산값을 */
+function getCmyk(obj, path, hex) {
+  const s = obj.cmyk && obj.cmyk[path];
+  if (s && cmykToHex(s) === (hex || '').toLowerCase()) return s;
+  return rgbToCmyk(...hexToRgb(hex));
+}
+function setCmyk(obj, path, vals) { obj.cmyk = obj.cmyk || {}; obj.cmyk[path] = vals.map(v => clamp(v, 0, 100)); }
+/* PDF용: 화면 색(RGB) → 사용자가 지정한 CMYK */
+function cmykColorMap() {
+  const m = new Map();
+  for (const L of S.doc.layers) for (const [p, v] of Object.entries(L.cmyk || {})) {
+    const hex = getVal(L, p);
+    if (hex && cmykToHex(v) === hex.toLowerCase()) { const [r, g, b] = hexToRgb(hex); m.set(r << 16 | g << 8 | b, v); }
+  }
+  return m;
+}
+
+/* ---- print presets (mm, 세로 기준) ---- */
+const PRINT_PRESETS = [
+  ['ISO A', [['A0', 841, 1189], ['A1', 594, 841], ['A2', 420, 594], ['A3', 297, 420], ['A4', 210, 297], ['A5', 148, 210], ['A6', 105, 148], ['A7', 74, 105]]],
+  ['ISO B', [['B3', 353, 500], ['B4', 250, 353], ['B5', 176, 250], ['B6', 125, 176]]],
+  ['JIS B · 국내 B판', [['JIS B3', 364, 515], ['JIS B4', 257, 364], ['JIS B5', 182, 257], ['JIS B6', 128, 182]]],
+  ['미국', [['Letter', 215.9, 279.4], ['Legal', 215.9, 355.6], ['Tabloid', 279.4, 431.8]]],
+  ['명함 · 카드', [['명함 (국내)', 90, 50], ['명함 (미국)', 88.9, 50.8], ['카드 (ISO ID-1)', 85.6, 53.98]]],
+  ['엽서 · 사진', [['엽서', 100, 148], ['사진 4×6 in', 101.6, 152.4], ['사진 5×7 in', 127, 177.8], ['사진 8×10 in', 203.2, 254]]],
+  ['봉투', [['DL', 110, 220], ['C6', 114, 162], ['C5', 162, 229], ['C4', 229, 324]]],
+];
+function presetName(w, h) {
+  const eq = (a, b) => Math.abs(a - b) < .005;
+  for (const [, list] of PRINT_PRESETS) for (const [n, pw, ph] of list) {
+    if (eq(w, pw) && eq(h, ph)) return n + (pw > ph ? '' : pw === ph ? '' : ' 세로');
+    if (eq(w, ph) && eq(h, pw)) return n + (pw > ph ? ' 세로' : ' 가로');
+  }
+  return null;
+}
+function frameTrimMM(L) {
+  const d = L.print.dpi, b = L.print.bleed || 0;
+  return { w: pxToMM(L.w, d) - 2 * b, h: pxToMM(L.h, d) - 2 * b };
+}
+/* 해상도·재단 여백을 바꿔도 완성 크기(mm)와 자리는 그대로 */
+function setFramePrint(L, ch) {
+  const tm = frameTrimMM(L), old = { dpi: L.print.dpi, bleed: L.print.bleed || 0 };
+  const nx = { ...old, ...ch };
+  const oldBl = mmToPx(old.bleed, old.dpi);
+  const tx = L.x + oldBl, ty = L.y + oldBl;  // 재단선 왼쪽 위 (문서 px)
+  const scale = nx.dpi / old.dpi;
+  L.print.dpi = nx.dpi; L.print.bleed = nx.bleed;
+  const nb = mmToPx(nx.bleed, nx.dpi);
+  L.w = mmToPx(tm.w + 2 * nx.bleed, nx.dpi); L.h = mmToPx(tm.h + 2 * nx.bleed, nx.dpi);
+  // 해상도가 바뀌면 같은 mm라도 px가 달라지므로 재단선 위치는 그대로 두고 크기만 바꿈
+  L.x = tx - nb; L.y = ty - nb;
+  if (scale !== 1 && ch.dpi) S.doc.dpi = nx.dpi;
+}
+function frameRotate() {
+  for (const L of sel().filter(l => l.type === 'frame')) {
+    const c = center(L); [L.w, L.h] = [L.h, L.w]; L.x = c.x - L.w / 2; L.y = c.y - L.h / 2;
+  }
+  commit();
+}
+function addFrame(name, wmm, hmm, dpi, bleed) {
+  const w = mmToPx(wmm + 2 * bleed, dpi), h = mmToPx(hmm + 2 * bleed, dpi);
+  const b = contentBox();
+  let x, y;
+  if (b) { x = Math.round(b.x2 + 200); y = Math.round(b.y); }
+  else { const c = viewCenter(); x = Math.round(c.x - w / 2); y = Math.round(c.y - h / 2); }
+  const L = Object.assign(baseLayer('frame', x, y, w, h), {
+    name, fill: '#ffffff', fillOn: true, strokeOn: false, print: { dpi, bleed },
+  });
+  S.doc.layers.unshift(L);  // 프레임은 맨 아래 (그 위에 이미지·글자를 올림)
+  S.doc.dpi = dpi;
+  S.sel = [L.id];
+  if (S.tool !== 'select') setTool('select');
+  commit(); zoomSel();
+  toast(`${name} · ${trimZeros(wmm, 2)} × ${trimZeros(hmm, 2)} mm · ${Math.round(w)} × ${Math.round(h)} px`);
+}
+
+/* ---- 인쇄물 템플릿 대화상자 ---- */
+const PR = { name: 'A4', w: 210, h: 297, land: false, dpi: 300, bleed: 0 };
+function prSize() {
+  const a = Math.min(PR.w, PR.h), b = Math.max(PR.w, PR.h);
+  return PR.land ? { w: b, h: a } : { w: a, h: b };
+}
+function openPrint() {
+  if (S.editing) finishTextEdit();
+  PR.dpi = docDpi();
+  $('#pr-presets').innerHTML = PRINT_PRESETS.map(([g, list]) => `<div class="pr-group"><div class="pr-gname">${g}</div><div class="pr-items">${list.map(([n, w, h]) =>
+    `<button type="button" data-pn="${esc(n)}" data-pw="${w}" data-ph="${h}"><b>${esc(n)}</b><small>${trimZeros(w, 2)} × ${trimZeros(h, 2)}</small></button>`).join('')}</div></div>`).join('');
+  updatePrint(); $('#dlg-print').showModal();
+}
+function updatePrint() {
+  const sz = prSize();
+  $$('#pr-presets button').forEach(b => b.classList.toggle('on', b.dataset.pn === PR.name));
+  $$('[data-prland]').forEach(b => b.classList.toggle('on', (b.dataset.prland === '1') === PR.land));
+  if (document.activeElement !== $('#pr-w')) $('#pr-w').value = trimZeros(sz.w, 2);
+  if (document.activeElement !== $('#pr-h')) $('#pr-h').value = trimZeros(sz.h, 2);
+  if (document.activeElement !== $('#pr-dpi')) $('#pr-dpi').value = PR.dpi;
+  if (document.activeElement !== $('#pr-bleed')) $('#pr-bleed').value = PR.bleed;
+  const fw = sz.w + 2 * PR.bleed, fh = sz.h + 2 * PR.bleed;
+  $('#pr-info').innerHTML = `<b>${esc(PR.name || '사용자 지정')}</b> 완성 ${trimZeros(sz.w, 2)} × ${trimZeros(sz.h, 2)} mm`
+    + (PR.bleed ? ` · 재단 여백 포함 ${trimZeros(fw, 2)} × ${trimZeros(fh, 2)} mm` : '')
+    + `<br>${PR.dpi} dpi → <b>${Math.round(mmToPx(fw, PR.dpi))} × ${Math.round(mmToPx(fh, PR.dpi))} px</b>`;
+}
+$('#pr-presets').addEventListener('click', e => {
+  const b = e.target.closest('button[data-pn]'); if (!b) return;
+  PR.name = b.dataset.pn; PR.w = +b.dataset.pw; PR.h = +b.dataset.ph; PR.land = PR.w > PR.h;
+  updatePrint();
+});
+$('#dlg-print').addEventListener('click', e => { const b = e.target.closest('[data-prland]'); if (b) { PR.land = b.dataset.prland === '1'; updatePrint(); } });
+['#pr-w', '#pr-h'].forEach(id => $(id).addEventListener('input', () => {
+  const w = parseFloat($('#pr-w').value), h = parseFloat($('#pr-h').value);
+  if (!(w > 0 && h > 0)) return;
+  PR.w = w; PR.h = h; PR.land = w > h; PR.name = presetName(w, h)?.replace(/ (세로|가로)$/, '') || null;
+  if (PR.name) { const ex = PRINT_PRESETS.flatMap(g => g[1]).find(p => p[0] === PR.name); if (ex) { PR.w = ex[1]; PR.h = ex[2]; } }
+  updatePrint();
+}));
+$('#pr-dpi').addEventListener('input', e => { const v = Math.round(+e.target.value); if (v >= 1 && v <= 2400) { PR.dpi = v; updatePrint(); } });
+$('#pr-bleed').addEventListener('input', e => { const v = +e.target.value; if (v >= 0 && v <= 50) { PR.bleed = v; updatePrint(); } });
+$('#pr-ok').addEventListener('click', () => {
+  const sz = prSize();
+  const label = (PR.name || `${trimZeros(sz.w, 2)}×${trimZeros(sz.h, 2)}mm`) + (PR.name && sz.w !== sz.h ? (PR.land ? ' 가로' : ' 세로') : '');
+  addFrame(label, sz.w, sz.h, PR.dpi, PR.bleed);
+});
+
+/* ---- PDF (CMYK / RGB) ---- */
+async function zlibDeflate(u8) {
+  const st = new Blob([u8]).stream().pipeThrough(new CompressionStream('deflate'));
+  return new Uint8Array(await new Response(st).arrayBuffer());
+}
+async function buildPDF(canvas, wPt, hPt, cs, bleedPt, colorMap) {
+  const W = canvas.width, H = canvas.height;
+  const px = canvas.getContext('2d').getImageData(0, 0, W, H).data, n = W * H;
+  const cmyk = cs === 'cmyk', raw = new Uint8Array(n * (cmyk ? 4 : 3));
+  for (let i = 0, j = 0; i < n * 4; i += 4) {
+    const a = px[i + 3] / 255;  // 남은 투명 부분은 흰 종이 위에 합성
+    const r = Math.round(px[i] * a + 255 * (1 - a)), g = Math.round(px[i + 1] * a + 255 * (1 - a)), b = Math.round(px[i + 2] * a + 255 * (1 - a));
+    if (!cmyk) { raw[j++] = r; raw[j++] = g; raw[j++] = b; continue; }
+    const m = colorMap.size ? colorMap.get(r << 16 | g << 8 | b) : null;
+    if (m) { raw[j++] = Math.round(m[0] * 255 / 100); raw[j++] = Math.round(m[1] * 255 / 100); raw[j++] = Math.round(m[2] * 255 / 100); raw[j++] = Math.round(m[3] * 255 / 100); continue; }
+    const mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    if (mx === 0) { raw[j++] = 0; raw[j++] = 0; raw[j++] = 0; raw[j++] = 255; continue; }
+    raw[j++] = Math.round((mx - r) * 255 / mx); raw[j++] = Math.round((mx - g) * 255 / mx); raw[j++] = Math.round((mx - b) * 255 / mx); raw[j++] = 255 - mx;
+  }
+  const img = await zlibDeflate(raw);
+  const enc = new TextEncoder(), parts = [], offs = [];
+  let len = 0;
+  const push = x => { const u = typeof x === 'string' ? enc.encode(x) : x; parts.push(u); len += u.length; };
+  const f = v => String(Math.round(v * 10000) / 10000);
+  const obj = (id, body) => { offs[id] = len; push(`${id} 0 obj\n${body}\nendobj\n`); };
+  push('%PDF-1.4\n%\u00e2\u00e3\u00cf\u00d3\n');
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+  const media = `[0 0 ${f(wPt)} ${f(hPt)}]`;
+  const boxes = bleedPt > 0
+    ? `/BleedBox ${media} /TrimBox [${f(bleedPt)} ${f(bleedPt)} ${f(wPt - bleedPt)} ${f(hPt - bleedPt)}]`
+    : `/TrimBox ${media}`;
+  obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox ${media} ${boxes} /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`);
+  offs[4] = len;
+  push(`4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${W} /Height ${H} /ColorSpace /${cmyk ? 'DeviceCMYK' : 'DeviceRGB'} /BitsPerComponent 8 /Filter /FlateDecode /Length ${img.length} >>\nstream\n`);
+  push(img); push('\nendstream\nendobj\n');
+  const content = `q ${f(wPt)} 0 0 ${f(hPt)} 0 0 cm /Im0 Do Q`;
+  obj(5, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+  obj(6, '<< /Producer (image editor) >>');
+  const xref = len;
+  let x = 'xref\n0 7\n0000000000 65535 f \n';
+  for (let i = 1; i <= 6; i++) x += String(offs[i]).padStart(10, '0') + ' 00000 n \n';
+  push(x + `trailer\n<< /Size 7 /Root 1 0 R /Info 6 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
+
+/* ---- 변환기 (색상 · 단위) ---- */
+const CV = { rgb: [17, 17, 17], cmyk: null, inch: 1, dpi: 300 };
+function openConverter(tab = 'color') {
+  if (S.editing) finishTextEdit();
+  const L = sel()[0];
+  const path = L ? (L.type === 'path' || L.type === 'line' ? 'stroke' : 'fill') : null;
+  const hex = L && L.type !== 'image' ? getVal(L, path) : (S.doc.background || '#ffffff');
+  CV.rgb = hexToRgb(hex); CV.cmyk = L && L.type !== 'image' ? getCmyk(L, path, hex) : rgbToCmyk(...CV.rgb);
+  CV.dpi = docDpi();
+  if (L) CV.inch = (L.w) / CV.dpi; // 선택한 레이어의 너비로 시작
+  cvTab(tab); syncConverter(); $('#dlg-conv').showModal();
+}
+function cvTab(t) {
+  $$('[data-cvtab]').forEach(b => b.classList.toggle('on', b.dataset.cvtab === t));
+  $$('[data-cvpane]').forEach(p => p.hidden = p.dataset.cvpane !== t);
+}
+function syncConverter(skip) {
+  const hex = CV.cmyk && cmykToHex(CV.cmyk) === rgbToHex(...CV.rgb) ? rgbToHex(...CV.rgb) : rgbToHex(...CV.rgb);
+  $('#cv-sw').style.background = hex;
+  const setv = (id, v) => { const el = $(id); if (el !== skip) el.value = v; };
+  setv('#cv-hex', hex.toUpperCase());
+  ['r', 'g', 'b'].forEach((c, i) => setv('#cv-' + c, Math.round(CV.rgb[i])));
+  ['c', 'm', 'y', 'k'].forEach((c, i) => setv('#cv-' + c, trimZeros(CV.cmyk[i], 2)));
+  const back = cmykToRgb(...CV.cmyk).map(Math.round);
+  $('#cv-note').textContent = `CMYK ${fmtCmyk(CV.cmyk)} → RGB ${back.join(', ')} · HEX ${rgbToHex(...back).toUpperCase()}`;
+  // 단위
+  const u = { px: CV.inch * CV.dpi, mm: CV.inch * MM_PER_IN, cm: CV.inch * 2.54, in: CV.inch, pt: CV.inch * 72 };
+  const dig = { px: 2, mm: 3, cm: 4, in: 4, pt: 3 };
+  $$('[data-cu]').forEach(el => { if (el !== skip) el.value = trimZeros(u[el.dataset.cu], dig[el.dataset.cu]); });
+  if ($('#cu-dpi') !== skip) $('#cu-dpi').value = CV.dpi;
+}
+$('#dlg-conv').addEventListener('click', e => {
+  const t = e.target.closest('[data-cvtab]'); if (t) cvTab(t.dataset.cvtab);
+  const ap = e.target.closest('[data-cvapply]');
+  if (ap) {
+    const ls = sel().filter(l => l.type !== 'image'); if (!ls.length) { toast('색을 적용할 레이어를 선택하세요'); return; }
+    const hex = rgbToHex(...CV.rgb);
+    for (const L of ls) {
+      const p = ap.dataset.cvapply === 'stroke' || L.type === 'path' || L.type === 'line' ? 'stroke' : 'fill';
+      L[p] = hex; if (p === 'fill') L.fillOn = true; else L.strokeOn = true;
+      setCmyk(L, p, CV.cmyk);
+    }
+    commit(); toast(`적용 · ${hex.toUpperCase()} · ${fmtCmyk(CV.cmyk)}`);
+  }
+});
+$('#dlg-conv').addEventListener('input', e => {
+  const t = e.target, id = t.id;
+  if (id === 'cv-hex') {
+    let v = t.value.trim(); if (!v.startsWith('#')) v = '#' + v;
+    if (!/^#[0-9a-f]{6}$/i.test(v)) return;
+    CV.rgb = hexToRgb(v); CV.cmyk = rgbToCmyk(...CV.rgb);
+  } else if (/^cv-[rgb]$/.test(id)) {
+    CV.rgb = ['r', 'g', 'b'].map(c => clamp(Math.round(+$('#cv-' + c).value || 0), 0, 255)); CV.cmyk = rgbToCmyk(...CV.rgb);
+  } else if (/^cv-[cmyk]$/.test(id)) {
+    CV.cmyk = ['c', 'm', 'y', 'k'].map(c => clamp(parseFloat($('#cv-' + c).value) || 0, 0, 100)); CV.rgb = cmykToRgb(...CV.cmyk).map(Math.round);
+  } else if (id === 'cu-dpi') {
+    const v = Math.round(+t.value); if (!(v >= 1 && v <= 2400)) return; CV.dpi = v;  // 실제 길이(mm)는 그대로, px만 다시 계산
+  } else if (t.dataset.cu) {
+    const v = parseFloat(t.value); if (!isFinite(v)) return;
+    CV.inch = { px: v / CV.dpi, mm: v / MM_PER_IN, cm: v / 2.54, in: v, pt: v / 72 }[t.dataset.cu];
+  } else return;
+  syncConverter(t);
+});
+
 /* ---------------- init ---------------- */
 async function init() {
   const saved = await loadAutosave();
-  if (saved && saved.doc && Array.isArray(saved.doc.layers)) { S.doc = saved.doc; S.assets = saved.assets || {}; }
+  if (saved && saved.doc && Array.isArray(saved.doc.layers)) { S.doc = normDoc(saved.doc); S.assets = saved.assets || {}; }
   else S.doc = makeDoc();
   for (const id in S.assets) ensureAsset(id);
   resetHistory();
