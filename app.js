@@ -32,12 +32,13 @@ const BLENDS = [['source-over', '표준'], ['multiply', '곱하기'], ['screen',
   ['color-dodge', '색상 닷지'], ['color-burn', '색상 번'], ['hard-light', '하드 라이트'], ['soft-light', '소프트 라이트'], ['difference', '차이'],
   ['exclusion', '제외'], ['hue', '색조'], ['saturation', '채도'], ['color', '색상'], ['luminosity', '광도']];
 
-const TYPE_NAME = { frame: '인쇄 프레임', rect: '사각형', ellipse: '원', line: '선', path: '브러시', text: '텍스트', image: '이미지' };
+const TYPE_NAME = { frame: '프레임', rect: '사각형', ellipse: '원', line: '선', path: '브러시', text: '텍스트', image: '이미지' };
 
 const TOOL_INFO = {
   select: ['이동 · 선택', '드래그: 이동 · Shift: 축 고정 · Alt+드래그: 복제 · 더블클릭: 텍스트 편집'],
   hand: ['손', '드래그로 화면 이동 · 어디서든 Space 누른 채 드래그'],
   crop: ['자르기', '드래그로 영역 지정 · 핸들로 조절 · Enter 적용 · Esc 취소'],
+  frame: ['프레임', '드래그로 그리기 · 프레임 안에 그리거나 끌어다 놓은 것은 하위 레이어가 됨 · 감싼 레이어는 자동으로 하위로'],
   rect: ['사각형', '드래그로 그리기 · Shift: 정사각형 · Alt: 중심에서'],
   ellipse: ['원', '드래그로 그리기 · Shift: 정원 · Alt: 중심에서'],
   line: ['선', '드래그로 그리기 · Shift: 45° 단위'],
@@ -45,7 +46,7 @@ const TOOL_INFO = {
   text: ['텍스트', '클릭해서 입력 · Esc 또는 바깥 클릭으로 완료'],
   eyedrop: ['스포이드', '클릭한 색을 선택한 레이어(없으면 기본 채우기)에 적용'],
 };
-const TOOL_KEYS = { v: 'select', h: 'hand', c: 'crop', r: 'rect', o: 'ellipse', l: 'line', b: 'brush', t: 'text', i: 'eyedrop' };
+const TOOL_KEYS = { f: 'frame', v: 'select', h: 'hand', c: 'crop', r: 'rect', o: 'ellipse', l: 'line', b: 'brush', t: 'text', i: 'eyedrop' };
 
 const IC = {
   frame: '<svg viewBox="0 0 24 24"><path d="M7 3v18M17 3v18M3 7h18M3 17h18"/></svg>',
@@ -96,7 +97,7 @@ const getL = id => S.doc.layers.find(l => l.id === id);
 const sel = () => S.sel.map(getL).filter(Boolean);
 
 function makeDoc(name = '제목 없음', bg = '#ffffff', transparent = true) {
-  return { name, background: bg, transparent, unit: 'px', dpi: 300, colorMode: 'rgb', layers: [] };
+  return { name, background: bg, transparent, unit: 'px', dpi: 300, colorMode: 'rgb', v2: true, layers: [] };
 }
 /* 보이는 모든 레이어를 감싸는 영역 (없으면 null) */
 function contentBox(ls = S.doc.layers.filter(l => l.visible)) { return ls.length ? unionBox(ls) : null; }
@@ -137,7 +138,9 @@ function distSeg(p, a, b) {
   return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
 }
 function hit(L, p) {
-  if (!L.visible || L.locked || L.type === 'frame') return false;
+  if (!L.visible || L.locked) return false;
+  // 하위가 있는 최상위 프레임은 이름 라벨로 선택 (빈 곳 드래그 = 그 안에서 영역 선택)
+  if (L.type === 'frame' && !L.parent && hasKids(L)) return false;
   const lp = toLocal(L, p), tol = (COARSE ? 10 : 4) / S.view.zoom;
   if (L.flipX) lp.x = -lp.x;
   if (L.flipY) lp.y = -lp.y;
@@ -153,10 +156,86 @@ function hit(L, p) {
   return Math.abs(lp.x) <= hw + tol && Math.abs(lp.y) <= hh + tol;
 }
 function topHit(p) {
-  const ls = S.doc.layers;
-  for (let i = ls.length - 1; i >= 0; i--) if (hit(ls[i], p)) return ls[i];
+  const o = paintOrder();
+  for (let i = o.length - 1; i >= 0; i--) { const l = o[i]; if (hit(l, p) && clipsOk(l, p) && !chainLocked(l)) return l; }
   return null;
 }
+
+/* ---------------- 프레임 위계 (Figma식 부모 · 자식) ----------------
+   레이어 배열은 평평하게 두고 각 레이어의 parent(프레임 id)로 위계를 표현.
+   같은 부모 안에서의 순서 = 배열 순서. 좌표는 모두 캔버스 절대 좌표. */
+function kidsMap() {
+  const ids = new Set(S.doc.layers.map(l => l.id)), m = new Map();
+  for (const l of S.doc.layers) {
+    const k = l.parent && ids.has(l.parent) ? l.parent : null;
+    if (!m.has(k)) m.set(k, []); m.get(k).push(l);
+  }
+  return m;
+}
+const parentOf = L => (L && L.parent ? getL(L.parent) || null : null);
+const kidsOf = id => kidsMap().get(id || null) || [];
+const hasKids = L => L.type === 'frame' && S.doc.layers.some(l => l.parent === L.id);
+function descendants(L) {
+  if (L.type !== 'frame') return [];
+  const m = kidsMap(), out = [];
+  const walk = id => { for (const c of m.get(id) || []) { out.push(c); if (c.type === 'frame') walk(c.id); } };
+  walk(L.id); return out;
+}
+const subtree = L => [L, ...descendants(L)];
+function isAncestor(a, L) { for (let p = parentOf(L), n = 0; p && n < 100; p = parentOf(p), n++) if (p === a) return true; return false; }
+const topMost = ls => ls.filter(l => !ls.some(o => o !== l && isAncestor(o, l)));
+const chainLocked = L => { for (let p = L; p; p = parentOf(p)) if (p.locked) return true; return false; };
+const chainHidden = L => { for (let p = L; p; p = parentOf(p)) if (!p.visible) return true; return false; };
+/* 그려지는 순서 (아래 → 위), 숨긴 프레임의 하위는 제외 */
+function paintOrder() {
+  const m = kidsMap(), out = [];
+  const walk = id => { for (const l of m.get(id) || []) { out.push(l); if (l.type === 'frame' && l.visible) walk(l.id); } };
+  walk(null); return out;
+}
+function insideFrame(F, p) { const lp = toLocal(F, p); return Math.abs(lp.x) <= F.w / 2 && Math.abs(lp.y) <= F.h / 2; }
+function clipsOk(L, p) { for (let a = parentOf(L); a; a = parentOf(a)) if (a.clip !== false && !insideFrame(a, p)) return false; return true; }
+/* p 아래에 있는 가장 안쪽 프레임 */
+function deepestFrameAt(p, exclude) {
+  const o = paintOrder();
+  for (let i = o.length - 1; i >= 0; i--) {
+    const l = o[i];
+    if (l.type === 'frame' && l.visible && !(exclude && exclude.has(l.id)) && insideFrame(l, p) && clipsOk(l, p)) return l;
+  }
+  return null;
+}
+/* 부모 바꾸기: 새 부모 안에서 맨 위로 */
+function setParent(L, F) {
+  const id = F ? F.id : null;
+  if (F && (F === L || isAncestor(L, F))) return false;
+  if ((L.parent || null) === id) return false;
+  L.parent = id;
+  const a = S.doc.layers; a.splice(a.indexOf(L), 1); a.push(L);
+  return true;
+}
+function clipFrame(c, L) {
+  c.translate(L.x + L.w / 2, L.y + L.h / 2); c.rotate(L.rotation * DEG);
+  c.beginPath(); c.roundRect(-L.w / 2, -L.h / 2, L.w, L.h, Math.min(L.radius || 0, L.w / 2, L.h / 2));
+  c.rotate(-L.rotation * DEG); c.translate(-(L.x + L.w / 2), -(L.y + L.h / 2));
+  c.clip();
+}
+function drawTree(c, list, k, m = kidsMap()) {
+  for (const L of list) {
+    if (!L.visible) continue;
+    drawLayer(c, L, k);
+    if (L.type !== 'frame') continue;
+    const kids = m.get(L.id);
+    if (!kids || !kids.length) continue;
+    c.save(); if (L.clip !== false) clipFrame(c, L);
+    drawTree(c, kids, k, m); c.restore();
+  }
+}
+function boxUnion(bs) {
+  const b = { x: Infinity, y: Infinity, x2: -Infinity, y2: -Infinity };
+  for (const a of bs) { b.x = Math.min(b.x, a.x); b.y = Math.min(b.y, a.y); b.x2 = Math.max(b.x2, a.x2); b.y2 = Math.max(b.y2, a.y2); }
+  return b;
+}
+/* 내보낼 때 차지하는 영역: 자르는 프레임은 프레임 크기, 아니면 하위까지 */
+const exportBox = L => (L.type === 'frame' && L.clip !== false) ? aabb(L) : unionBox(subtree(L).filter(l => l.visible));
 
 /* ---------------- text ---------------- */
 const mctx = document.createElement('canvas').getContext('2d');
@@ -304,7 +383,7 @@ function render() {
   // layers
   ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * x, dpr * y);
   const k = zoom * dpr;
-  for (const L of D.layers) drawLayer(ctx, L, k);
+  { const m = kidsMap(); drawTree(ctx, m.get(null) || [], k, m); }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   drawOverlays();
   if (S.editing) positionEditor();
@@ -348,15 +427,16 @@ function drawOverlays() {
   // 인쇄 프레임: 이름 라벨 + 재단선
   S.frameLabels = [];
   for (const L of D.layers) {
-    if (L.type !== 'frame' || !L.visible) continue;
+    if (L.type !== 'frame' || !L.visible || L.parent) continue;  // 라벨은 최상위 프레임만 (Figma처럼)
     const a = toScreen({ x: L.x, y: L.y }), on = S.sel.includes(L.id) || S.hover === L.id;
-    const tm = frameTrimMM(L), t = `${L.name}`, t2 = `  ${trimZeros(tm.w, 2)} × ${trimZeros(tm.h, 2)} mm`;
+    const tm = L.print ? frameTrimMM(L) : null, t = `${L.name}`;
+    const t2 = tm ? `  ${trimZeros(tm.w, 2)} × ${trimZeros(tm.h, 2)} mm` : `  ${sizeLabel(L.w, L.h)}`;
     ctx.font = "600 11px 'IBM Plex Sans KR', sans-serif"; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
     const w1 = ctx.measureText(t).width; ctx.font = "400 11px 'IBM Plex Sans KR', sans-serif"; const w2 = ctx.measureText(t2).width;
     ctx.font = "600 11px 'IBM Plex Sans KR', sans-serif"; ctx.fillStyle = on ? BLUE : THEME.mute; ctx.fillText(t, a.x, a.y - 8);
     ctx.font = "400 11px 'IBM Plex Sans KR', sans-serif"; ctx.fillStyle = THEME.mute; ctx.fillText(t2, a.x + w1, a.y - 8);
     S.frameLabels.push({ id: L.id, x: a.x, y: a.y - 24, w: w1 + w2, h: 17 });
-    const bl = (L.print?.bleed || 0) * L.print.dpi / MM_PER_IN;
+    const bl = L.print ? (L.print.bleed || 0) * L.print.dpi / MM_PER_IN : 0;
     if (bl > 0 && !L.rotation) {
       const p1 = toScreen({ x: L.x + bl, y: L.y + bl }), p2 = toScreen({ x: L.x + L.w - bl, y: L.y + L.h - bl });
       ctx.save(); ctx.setLineDash([5, 4]); ctx.strokeStyle = THEME.guide; ctx.lineWidth = 1;
@@ -394,6 +474,8 @@ function drawOverlays() {
       ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(t, p.x, p.y + 16.5);
     }
   }
+  // 옮겨 넣을 프레임 표시
+  if (S.dropFrame) { const F = getL(S.dropFrame); if (F) outline(F, BLUE, 2); }
   // marquee
   if (S.marquee) {
     const m = S.marquee, a = toScreen({ x: m.x, y: m.y });
@@ -510,14 +592,14 @@ async function ensureAsset(id) {
   if (images.has(id) || !S.assets[id]) return;
   try { images.set(id, await loadImg(S.assets[id])); draw(); renderLayers(); } catch (e) { }
 }
-async function addImageSrc(src, name, at) {
+async function addImageSrc(src, name, at, parentId = null) {
   let img;
   try { img = await loadImg(src); } catch (e) { toast('이미지를 열 수 없습니다'); return null; }
   const id = uid(); S.assets[id] = src; images.set(id, img);
   const nw = img.naturalWidth, nh = img.naturalHeight;
   const c = at || viewCenter();
   const L = Object.assign(baseLayer('image', Math.round(c.x - nw / 2), Math.round(c.y - nh / 2), nw, nh), {
-    name: (name || '이미지').slice(0, 40), asset: id, nw, nh, filters: defaultFilters(), fillOn: false,
+    name: (name || '이미지').slice(0, 40), asset: id, nw, nh, filters: defaultFilters(), fillOn: false, parent: parentId,
   });
   S.doc.layers.push(L);
   return L;
@@ -531,8 +613,12 @@ async function handleFiles(files, at) {
   const imgs = files.filter(f => f.type.startsWith('image/'));
   if (!imgs.length) { toast('지원하지 않는 파일입니다'); return; }
   const added = [];
+  // 놓은 자리의 프레임, 또는 선택한 프레임 하나가 있으면 그 안으로
+  const one = sel().length === 1 && sel()[0].type === 'frame' ? sel()[0] : null;
+  const pf = at ? deepestFrameAt(at) : one;
+  if (!at && pf) at = center(pf);
   for (const f of imgs) {
-    const L = await addImageSrc(await readFile(f), f.name.replace(/\.[^.]+$/, ''), at);
+    const L = await addImageSrc(await readFile(f), f.name.replace(/\.[^.]+$/, ''), at, pf ? pf.id : null);
     if (L) added.push(L);
   }
   if (!added.length) return;
@@ -579,30 +665,37 @@ function renderTo(scale, area, opts = {}) {
   const g = c.getContext('2d');
   if (opts.bg) { g.fillStyle = opts.bg; g.fillRect(0, 0, c.width, c.height); }
   g.setTransform(scale, 0, 0, scale, -area.x * scale, -area.y * scale);
-  const ls = opts.only ? S.doc.layers.filter(l => opts.only.includes(l.id)) : S.doc.layers;
+  const m = kidsMap(), roots = opts.roots || m.get(null) || [];
   const ed = S.editing; S.editing = null;
-  for (const L of ls) drawLayer(g, L, scale);
+  drawTree(g, roots, scale, m);
   S.editing = ed;
   return c;
 }
 const EX = { fmt: 'png', pdfcs: 'cmyk' };
+function frameSpec(F, scale, paper) {
+  const b = exportBox(F);
+  return { scale, frame: F, dpi: F.print ? F.print.dpi : docDpi(), name: F.name,
+    area: { x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y }, opts: { roots: [F], bg: paper ? '#ffffff' : null } };
+}
 function exportSpec() {
   const scope = $('input[name=exscope]:checked').value;
   const scale = +$('#ex-scale').value;
   const D = S.doc;
   const paper = EX.fmt === 'jpeg' || EX.fmt === 'pdf';  // JPG·PDF는 투명이 없으니 흰 바탕
   if (scope === 'sel' && S.sel.length) {
-    const ls = sel(), b = unionBox(ls), frames = ls.filter(l => l.type === 'frame');
-    const fr = ls.length === 1 && frames.length ? ls[0] : null;
-    return {
-      scale, frame: fr, dpi: fr ? fr.print.dpi : docDpi(), area: { x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y },
-      // 프레임을 내보내면 그 영역 안의 모든 레이어가 함께 나옴
-      opts: { only: frames.length ? null : [...S.sel], bg: paper ? '#ffffff' : null },
-    };
+    const roots = topMost(sel());
+    // 프레임이 내보내기 단위: 프레임 여러 개면 프레임마다 따로 (PDF는 쪽마다)
+    if (roots.every(l => l.type === 'frame')) {
+      const specs = roots.map(F => frameSpec(F, scale, paper));
+      return Object.assign({}, specs[0], { multi: specs.length > 1 ? specs : null });
+    }
+    const b = boxUnion(roots.map(exportBox));
+    return { scale, dpi: docDpi(), area: { x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y }, opts: { roots, bg: paper ? '#ffffff' : null } };
   }
+  const roots = kidsOf(null).filter(l => l.visible);
   const bg = !D.transparent ? D.background : (paper ? '#ffffff' : null);
-  const b = contentBox() || { x: 0, y: 0, x2: 1, y2: 1 };
-  return { scale, dpi: docDpi(), area: { x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y }, opts: { bg } };
+  const b = roots.length ? boxUnion(roots.map(exportBox)) : { x: 0, y: 0, x2: 1, y2: 1 };
+  return { scale, dpi: docDpi(), area: { x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y }, opts: { roots, bg } };
 }
 function updateExport() {
   $$('#ex-fmt button').forEach(b => b.classList.toggle('on', b.dataset.fmt === EX.fmt));
@@ -612,10 +705,12 @@ function updateExport() {
   $$('#ex-pdfcs button').forEach(b => b.classList.toggle('on', b.dataset.pdfcs === EX.pdfcs));
   $('#ex-q-out').textContent = Math.round($('#ex-q').value * 100);
   const sp = exportSpec(), w = Math.round(sp.area.w * sp.scale), h = Math.round(sp.area.h * sp.scale);
-  if (EX.fmt === 'pdf') {
+  if (sp.multi) {
+    $('#ex-info').textContent = `프레임 ${sp.multi.length}개 → ${EX.fmt === 'pdf' ? `PDF 한 파일 ${sp.multi.length}쪽` : `파일 ${sp.multi.length}개`} · ` + sp.multi.map(x => `${x.name} ${Math.round(x.area.w * x.scale)}×${Math.round(x.area.h * x.scale)}`).join(', ');
+  } else if (EX.fmt === 'pdf') {
     const mw = pxToMM(sp.area.w, sp.dpi), mh = pxToMM(sp.area.h, sp.dpi);
     $('#ex-info').textContent = `종이 ${trimZeros(mw, 2)} × ${trimZeros(mh, 2)} mm · ${trimZeros(sp.dpi * sp.scale, 1)} dpi · ${w} × ${h} px · ${EX.pdfcs === 'cmyk' ? 'CMYK' : 'RGB'}`
-      + (sp.frame && sp.frame.print.bleed ? ` · 재단 여백 ${sp.frame.print.bleed}mm 포함` : '') + (w * h > 1.6e8 ? ' · 너무 커서 실패할 수 있어요' : '');
+      + (sp.frame && sp.frame.print && sp.frame.print.bleed ? ` · 재단 여백 ${sp.frame.print.bleed}mm 포함` : '') + (w * h > 1.6e8 ? ' · 너무 커서 실패할 수 있어요' : '');
   } else
   $('#ex-info').textContent = `${w} × ${h} px · ${EX.fmt === 'jpeg' ? 'JPG' : EX.fmt.toUpperCase()}` + (isMM() ? ` · ${trimZeros(pxToMM(sp.area.w, sp.dpi), 2)} × ${trimZeros(pxToMM(sp.area.h, sp.dpi), 2)} mm @${sp.dpi}dpi` : '') + (w * h > 1.6e8 ? ' · 너무 커서 실패할 수 있어요' : '');
   const ps = Math.min(184 / sp.area.w, 184 / sp.area.h);
@@ -629,36 +724,46 @@ function openExport() {
   $('#ex-scope-sel').disabled = !has;
   $('#ex-transparent').checked = !!S.doc.transparent; $('#ex-bg').value = S.doc.background || '#ffffff';
   if (!has) $('input[name=exscope][value=doc]').checked = true;
-  $('#ex-name').value = S.doc.name;
+  const rs = topMost(sel());
+  $('#ex-name').value = rs.length === 1 && rs[0].type === 'frame' ? rs[0].name : S.doc.name;
+  if (has) $('#ex-scope-sel').checked = true;
   updateExport();
   $('#dlg-export').showModal();
 }
 async function doExport() {
-  const sp = exportSpec();
-  const c = renderTo(sp.scale, sp.area, sp.opts);
+  const sp = exportSpec(), specs = sp.multi || [sp], base = safeName($('#ex-name').value);
   if (EX.fmt === 'pdf') {
-    const name = safeName($('#ex-name').value) + (EX.pdfcs === 'cmyk' ? '_CMYK' : '') + '.pdf';
+    const name = base + (EX.pdfcs === 'cmyk' ? '_CMYK' : '') + '.pdf';
     try {
       toast('PDF 만드는 중…');
-      const wPt = sp.area.w / sp.dpi * 72, hPt = sp.area.h / sp.dpi * 72;
-      const bleedPt = sp.frame ? (sp.frame.print.bleed || 0) / MM_PER_IN * 72 : 0;
-      download(await buildPDF(c, wPt, hPt, EX.pdfcs, bleedPt, cmykColorMap()), name); toast(`${name} 저장됨`);
+      const pages = specs.map(x => ({
+        canvas: renderTo(x.scale, x.area, x.opts), wPt: x.area.w / x.dpi * 72, hPt: x.area.h / x.dpi * 72,
+        bleedPt: x.frame && x.frame.print ? (x.frame.print.bleed || 0) / MM_PER_IN * 72 : 0,
+      }));
+      download(await buildPDF(pages, EX.pdfcs, cmykColorMap()), name); toast(`${name} 저장됨` + (pages.length > 1 ? ` · ${pages.length}쪽` : ''));
     } catch (e) { console.error(e); toast('PDF 만들기 실패 — 배율을 줄여보세요'); }
     return;
   }
   const ext = EX.fmt === 'jpeg' ? 'jpg' : EX.fmt;
-  const name = safeName($('#ex-name').value) + (sp.scale !== 1 ? `@${sp.scale}x` : '') + '.' + ext;
-  c.toBlob(b => { if (!b) { toast('내보내기 실패 — 배율을 줄여보세요'); return; } download(b, name); toast(`${name} 저장됨`); },
-    'image/' + EX.fmt, +$('#ex-q').value);
+  for (let i = 0; i < specs.length; i++) {
+    const x = specs[i], c = renderTo(x.scale, x.area, x.opts);
+    const name = (specs.length > 1 ? `${base}_${safeName(x.name)}` : base) + (x.scale !== 1 ? `@${x.scale}x` : '') + '.' + ext;
+    const b = await new Promise(r => c.toBlob(r, 'image/' + EX.fmt, +$('#ex-q').value));
+    if (!b) { toast('내보내기 실패 — 배율을 줄여보세요'); return; }
+    download(b, name);
+    if (specs.length > 1) await new Promise(r => setTimeout(r, 350));  // 브라우저가 연속 다운로드를 막지 않게
+  }
+  toast(specs.length > 1 ? `파일 ${specs.length}개 저장됨` : '저장됨');
 }
 
 /* ---------------- 크기 조정 ---------------- */
 const SZ = { link: true, box: null, targets: [] };
 function openSize() {
   if (S.editing) finishTextEdit();
-  SZ.targets = S.sel.length ? sel() : S.doc.layers.filter(l => l.visible);
+  const roots = S.sel.length ? topMost(sel()) : kidsOf(null).filter(l => l.visible);
+  SZ.targets = [...new Set(roots.flatMap(subtree))];  // 프레임은 하위까지 함께
   if (!SZ.targets.length) { toast('크기를 바꿀 레이어가 없습니다'); return; }
-  const b = unionBox(SZ.targets); SZ.box = { x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y };
+  const b = unionBox(roots); SZ.box = { x: b.x, y: b.y, w: b.x2 - b.x, h: b.y2 - b.y };
   $('#sz-w').value = Math.round(SZ.box.w); $('#sz-h').value = Math.round(SZ.box.h); SZ.link = true;
   updateSizeDlg(); $('#dlg-size').showModal();
 }
@@ -776,33 +881,49 @@ const zoomIn = () => zoomAt(ZSTEPS.find(s => s > S.view.zoom * 1.001) || 64);
 const zoomOut = () => zoomAt([...ZSTEPS].reverse().find(s => s < S.view.zoom / 1.001) || .01);
 
 /* ---------------- layer operations ---------------- */
-function cloneLayer(L, offset = 0) {
-  const c = JSON.parse(JSON.stringify(L)); c.id = uid(); c.x += offset; c.y += offset;
-  if (!/ 복사$/.test(c.name)) c.name += ' 복사';
-  return c;
+function cloneTree(L, off) {
+  const list = subtree(L), map = new Map();
+  const copies = list.map(o => { const c = JSON.parse(JSON.stringify(o)); c.id = uid(); map.set(o.id, c.id); c.x += off; c.y += off; return c; });
+  copies.forEach((c, i) => { if (i) c.parent = map.get(list[i].parent) || c.parent; });
+  return copies;
 }
 function dup(offset = 12) {
-  const ls = sel(); if (!ls.length) return;
-  const copies = [];
+  const ls = topMost(sel()); if (!ls.length) return;
+  const roots = [];
   for (const L of ls) {
-    const c = cloneLayer(L, offset), i = S.doc.layers.indexOf(L);
-    S.doc.layers.splice(i + 1 + copies.filter(x => x.after <= i).length, 0, c);
-    copies.push({ c, after: i });
+    const cs = cloneTree(L, offset);
+    if (!/ 복사$/.test(cs[0].name)) cs[0].name += ' 복사';
+    S.doc.layers.splice(S.doc.layers.indexOf(L) + 1, 0, cs[0]); S.doc.layers.push(...cs.slice(1));
+    roots.push(cs[0]);
   }
-  S.sel = copies.map(x => x.c.id);
+  S.sel = roots.map(c => c.id);
   if (offset !== 0) commit();
 }
 function del() {
   if (!S.sel.length) return;
-  S.doc.layers = S.doc.layers.filter(l => !S.sel.includes(l.id) || l.locked);
+  const gone = new Set();
+  for (const L of topMost(sel())) if (!L.locked) subtree(L).forEach(l => gone.add(l.id));  // 프레임을 지우면 하위도 함께
+  S.doc.layers = S.doc.layers.filter(l => !gone.has(l.id));
   S.sel = []; commit();
 }
-function copy() { const ls = sel(); if (ls.length) { S.clip = JSON.stringify(ls); toast(`레이어 ${ls.length}개 복사됨`); } }
+function copy() {
+  const ls = topMost(sel()); if (!ls.length) return;
+  S.clip = JSON.stringify(ls.map(subtree));
+  toast(`레이어 ${ls.length}개 복사됨`);
+}
 function pasteLayers() {
   if (!S.clip) return false;
-  const ls = JSON.parse(S.clip).map(L => cloneLayer(L, 16));
-  ls.forEach(L => L.name = L.name.replace(/ 복사$/, ''));
-  S.doc.layers.push(...ls); S.sel = ls.map(l => l.id); commit(); return true;
+  const lists = JSON.parse(S.clip); if (!Array.isArray(lists[0])) return false;
+  const one = sel().length === 1 && sel()[0].type === 'frame' ? sel()[0] : null;  // 프레임을 선택하고 붙여넣으면 그 안으로
+  const roots = [];
+  for (const list of lists) {
+    const map = new Map();
+    const cs = list.map(o => { const c = JSON.parse(JSON.stringify(o)); c.id = uid(); map.set(o.id, c.id); c.x += 16; c.y += 16; return c; });
+    cs.forEach((c, i) => { if (i) c.parent = map.get(list[i].parent) || null; });
+    cs[0].parent = one ? one.id : (list[0].parent && getL(list[0].parent) ? list[0].parent : null);
+    S.doc.layers.push(...cs); roots.push(cs[0]);
+  }
+  S.sel = roots.map(l => l.id); commit(); return true;
 }
 async function pasteAction() {
   if (pasteLayers()) return;
@@ -815,24 +936,63 @@ async function pasteAction() {
     toast('클립보드에 이미지가 없습니다');
   } catch (e) { toast('Ctrl V 로 붙여넣어 주세요'); }
 }
-function selectAll() { S.sel = S.doc.layers.filter(l => l.visible && !l.locked).map(l => l.id); updateUI(); }
-function reorder(fn) {
-  const ls = S.doc.layers, picked = ls.filter(l => S.sel.includes(l.id));
-  if (!picked.length) return;
-  fn(ls, picked); commit();
+function selectAll() {
+  const ctxId = S.sel.length ? (sel()[0].parent || null) : null;  // 같은 부모 안에서 모두 선택
+  S.sel = kidsOf(ctxId).filter(l => l.visible && !l.locked).map(l => l.id); updateUI();
 }
-const front = () => reorder((ls, p) => { S.doc.layers = ls.filter(l => !p.includes(l)).concat(p); });
-const back = () => reorder((ls, p) => { S.doc.layers = p.concat(ls.filter(l => !p.includes(l))); });
-const forward = () => reorder(ls => {
-  for (let i = ls.length - 2; i >= 0; i--) if (S.sel.includes(ls[i].id) && !S.sel.includes(ls[i + 1].id)) [ls[i], ls[i + 1]] = [ls[i + 1], ls[i]];
-});
-const backward = () => reorder(ls => {
-  for (let i = 1; i < ls.length; i++) if (S.sel.includes(ls[i].id) && !S.sel.includes(ls[i - 1].id)) [ls[i], ls[i - 1]] = [ls[i - 1], ls[i]];
-});
+/* 같은 부모 안에서만 순서 바꾸기 */
+function stepOrder(dir) {
+  const a = S.doc.layers, ids = new Set(S.sel);
+  let idx = a.map((l, i) => ids.has(l.id) ? i : -1).filter(i => i >= 0);
+  if (!idx.length) return;
+  if (dir > 0) idx.reverse();
+  for (const i0 of idx) {
+    const L = a[i0], i = a.indexOf(L), pid = L.parent || null;
+    let j = i + dir;
+    while (j >= 0 && j < a.length && (a[j].parent || null) !== pid) j += dir;
+    if (j < 0 || j >= a.length || ids.has(a[j].id)) continue;
+    a.splice(i, 1); a.splice(j, 0, L);
+  }
+  commit();
+}
+const forward = () => stepOrder(1), backward = () => stepOrder(-1);
+function front() {
+  const a = S.doc.layers, ls = a.filter(l => S.sel.includes(l.id)); if (!ls.length) return;
+  for (const L of ls) { a.splice(a.indexOf(L), 1); a.push(L); }
+  commit();
+}
+function back() {
+  const a = S.doc.layers, ls = a.filter(l => S.sel.includes(l.id)).reverse(); if (!ls.length) return;
+  for (const L of ls) { a.splice(a.indexOf(L), 1); const f = a.findIndex(l => (l.parent || null) === (L.parent || null)); a.splice(f < 0 ? 0 : f, 0, L); }
+  commit();
+}
+/* 프레임으로 묶기 (Ctrl Alt G) / 프레임 해제 (Ctrl Shift G) */
+function frameSelection() {
+  const roots = topMost(sel()).filter(l => !l.locked); if (!roots.length) return;
+  const b = unionBox(roots), a = S.doc.layers;
+  const F = Object.assign(baseLayer('frame', b.x, b.y, b.x2 - b.x, b.y2 - b.y), { fill: '#ffffff', fillOn: false, clip: true, parent: roots[0].parent || null });
+  a.splice(Math.min(...roots.map(r => a.indexOf(r))), 0, F);
+  roots.forEach(r => r.parent = F.id);
+  S.sel = [F.id]; commit(); toast(`${F.name} 만듦 · 하위 ${roots.length}개`);
+}
+function unframe() {
+  const fs = sel().filter(l => l.type === 'frame' && !l.locked); if (!fs.length) return;
+  const a = S.doc.layers, out = [];
+  for (const F of fs) {
+    const kids = a.filter(l => l.parent === F.id);
+    kids.forEach(k => { k.parent = F.parent || null; a.splice(a.indexOf(k), 1); });
+    a.splice(a.indexOf(F), 1, ...kids); out.push(...kids);
+  }
+  S.sel = out.map(l => l.id); commit();
+}
+function selectChildren() { const F = sel()[0]; if (!F || F.type !== 'frame') return; const ks = kidsOf(F.id); if (ks.length) { S.sel = ks.map(l => l.id); updateUI(); } }
+function selectParent() { const P = parentOf(sel()[0]); if (P) { S.sel = [P.id]; updateUI(); } }
 function flip(axis) { const ls = sel(); if (!ls.length) return; ls.forEach(L => L[axis] = !L[axis]); commit(); }
 function align(m) {
-  const ls = sel().filter(l => !l.locked); if (ls.length < 2) { toast('정렬하려면 레이어를 두 개 이상 선택하세요'); return; }
-  const ref = unionBox(ls);
+  const ls = sel().filter(l => !l.locked);
+  const P = ls.length === 1 ? parentOf(ls[0]) : null;  // 하나만 선택하면 부모 프레임 기준
+  if (ls.length < 2 && !P) { toast('정렬하려면 두 개 이상 선택하거나, 프레임 안의 레이어를 선택하세요'); return; }
+  const ref = P ? aabb(P) : unionBox(ls);
   for (const L of ls) {
     const b = aabb(L); let dx = 0, dy = 0;
     if (m === 'l') dx = ref.x - b.x; if (m === 'c') dx = (ref.x + ref.x2) / 2 - (b.x + b.x2) / 2; if (m === 'r') dx = ref.x2 - b.x2;
@@ -1070,7 +1230,7 @@ cv.addEventListener('pointerdown', e => {
       const lab = (S.frameLabels || []).find(r => sp.x >= r.x && sp.x <= r.x + r.w && sp.y >= r.y && sp.y <= r.y + r.h);
       if (!L && lab) L = getL(lab.id);
       // 이미 선택한 프레임 안쪽 빈 곳을 끌면 프레임 이동
-      if (!L) L = sel().find(l => l.type === 'frame' && !l.locked && p.x >= l.x && p.x <= l.x + l.w && p.y >= l.y && p.y <= l.y + l.h) || null;
+      if (!L) L = sel().find(l => l.type === 'frame' && !l.locked && insideFrame(l, p)) || null;
       if (L && L.locked) L = null;
       if (L) {
         let clickId = null;
@@ -1079,36 +1239,33 @@ cv.addEventListener('pointerdown', e => {
         } else if (!S.sel.includes(L.id)) S.sel = [L.id];
         else clickId = L.id;
         if (e.altKey && S.sel.length) dup(0);
-        const moving = sel().filter(l => !l.locked);
-        // 프레임을 옮기면 그 안에 놓인 레이어도 함께 (Figma처럼)
-        for (const F of moving.filter(l => l.type === 'frame')) {
-          const fb = aabb(F);
-          for (const l of S.doc.layers) {
-            if (l.type === 'frame' || l.locked || moving.includes(l)) continue;
-            const b = aabb(l);
-            if (b.x >= fb.x - .5 && b.y >= fb.y - .5 && b.x2 <= fb.x2 + .5 && b.y2 <= fb.y2 + .5) moving.push(l);
-          }
-        }
+        // 프레임을 옮기면 하위 레이어도 함께
+        const items = topMost(sel()).filter(l => !chainLocked(l));
+        const moving = [...new Set(items.flatMap(subtree))];
         S.moveIds = new Set(moving.map(l => l.id));
-        S.drag = { kind: 'move', start: p, orig: moving.map(l => ({ id: l.id, x: l.x, y: l.y })), moved: false, clickId, dupd: e.altKey };
+        S.drag = { kind: 'move', start: p, items: items.map(l => l.id), orig: moving.map(l => ({ id: l.id, x: l.x, y: l.y })), moved: false, clickId, dupd: e.altKey };
         S.drag.box = unionBox(sel());
       } else {
         if (!e.shiftKey) S.sel = [];
-        S.drag = { kind: 'marquee', start: p, base: [...S.sel] }; S.marquee = { x: p.x, y: p.y, w: 0, h: 0 };
+        // 프레임 안 빈 곳에서 시작하면 그 프레임의 하위만 선택
+        const cf = deepestFrameAt(p);
+        S.drag = { kind: 'marquee', start: p, base: [...S.sel], ctx: cf ? cf.id : null }; S.marquee = { x: p.x, y: p.y, w: 0, h: 0 };
       }
       updateUI(); break;
     }
-    case 'rect': case 'ellipse': {
+    case 'rect': case 'ellipse': case 'frame': {
       const L = baseLayer(S.tool, p.x, p.y, 1, 1);
-      L.strokeOn = S.shapeStroke > 0; L.strokeWidth = S.shapeStroke || 1;
+      if (S.tool === 'frame') Object.assign(L, { fill: '#ffffff', fillOn: true, clip: true });
+      else { L.strokeOn = S.shapeStroke > 0; L.strokeWidth = S.shapeStroke || 1; }
+      const pf = deepestFrameAt(p); if (pf) L.parent = pf.id;
       D.layers.push(L); S.sel = [L.id]; S.drag = { kind: 'create', id: L.id, start: p }; break;
     }
     case 'line': {
-      const L = Object.assign(baseLayer('line', p.x, p.y, 1, 1), { fillOn: false, strokeOn: true, stroke: S.stroke, strokeWidth: S.lineWidth, points: [[0, 0], [1, 1]] });
+      const L = Object.assign(baseLayer('line', p.x, p.y, 1, 1), { fillOn: false, strokeOn: true, stroke: S.stroke, strokeWidth: S.lineWidth, points: [[0, 0], [1, 1]], parent: deepestFrameAt(p)?.id || null });
       D.layers.push(L); S.sel = [L.id]; S.drag = { kind: 'line', id: L.id, start: p }; setPathFromPts(L, [p, p]); break;
     }
     case 'brush': {
-      const L = Object.assign(baseLayer('path', p.x, p.y, 1, 1), { fillOn: false, strokeOn: true, stroke: S.brushColor, strokeWidth: S.brushSize, points: [[.5, .5]] });
+      const L = Object.assign(baseLayer('path', p.x, p.y, 1, 1), { fillOn: false, strokeOn: true, stroke: S.brushColor, strokeWidth: S.brushSize, points: [[.5, .5]], parent: deepestFrameAt(p)?.id || null });
       D.layers.push(L); S.sel = [L.id]; S.drag = { kind: 'brush', id: L.id, pts: [p] }; setPathFromPts(L, [p]); break;
     }
     case 'text': {
@@ -1116,7 +1273,7 @@ cv.addEventListener('pointerdown', e => {
       if (ex && ex.type === 'text') { startTextEdit(ex); return; }
       const L = Object.assign(baseLayer('text', p.x, p.y, 10, 10), {
         text: '', fontFamily: S.font, fontSize: S.fontSize, fontWeight: '600', italic: false, align: 'left',
-        lineHeight: 1.2, letterSpacing: 0, fill: S.textColor, autoName: true,
+        lineHeight: 1.2, letterSpacing: 0, fill: S.textColor, autoName: true, parent: deepestFrameAt(p)?.id || null,
       });
       fitText(L, false); L.y = p.y - L.h / 2;
       D.layers.push(L); S.sel = [L.id]; startTextEdit(L, true); return;
@@ -1172,7 +1329,10 @@ window.addEventListener('pointermove', e => {
       if (!S.guides.some(g => g.v)) dx = Math.round(d.box.x + dx) - d.box.x;
       if (!S.guides.some(g => !g.v)) dy = Math.round(d.box.y + dy) - d.box.y;
       for (const o of d.orig) { const l = getL(o.id); if (l) { l.x = o.x + dx; l.y = o.y + dy; } }
-      d.moved = true; break;
+      d.moved = true;
+      { const f = deepestFrameAt(p, S.moveIds), cur = getL(d.items[0]); const fid = f ? f.id : null;
+        S.dropFrame = fid && (!cur || (cur.parent || null) !== fid) ? fid : null; }
+      break;
     }
     case 'resize': doResize(d, p, e); break;
     case 'gresize': doGroupResize(d, p, e); break;
@@ -1208,9 +1368,9 @@ window.addEventListener('pointermove', e => {
       const m = { x: Math.min(d.start.x, p.x), y: Math.min(d.start.y, p.y), w: Math.abs(p.x - d.start.x), h: Math.abs(p.y - d.start.y) };
       S.marquee = m;
       const hits = S.doc.layers.filter(l => {
-        if (!l.visible || l.locked) return false;
+        if (!l.visible || l.locked || (l.parent || null) !== d.ctx) return false;
         const b = aabb(l);
-        if (l.type === 'frame') return b.x >= m.x && b.y >= m.y && b.x2 <= m.x + m.w && b.y2 <= m.y + m.h;  // 프레임은 완전히 감쌀 때만
+        if (l.type === 'frame' && !l.parent) return b.x >= m.x && b.y >= m.y && b.x2 <= m.x + m.w && b.y2 <= m.y + m.h;  // 최상위 프레임은 완전히 감쌀 때만
         return b.x < m.x + m.w && b.x2 > m.x && b.y < m.y + m.h && b.y2 > m.y;
       }).map(l => l.id);
       S.sel = [...new Set([...d.base, ...hits])];
@@ -1244,17 +1404,33 @@ window.addEventListener('pointermove', e => {
 
 window.addEventListener('pointerup', e => {
   const d = S.drag; if (!d) return;
-  S.drag = null; S.guides = []; S.moveIds = null;
+  S.drag = null; S.guides = []; S.moveIds = null; S.dropFrame = null;
   const L = d.id ? getL(d.id) : null;
   switch (d.kind) {
     case 'pan': setCursor(); break;
     case 'move':
+      S.dropFrame = null;
+      if (d.moved) {
+        // 놓은 자리의 가장 안쪽 프레임으로 들어가거나, 밖이면 최상위로 나옴
+        const f = deepestFrameAt(toDoc(screenPt(e)), new Set(d.orig.map(o => o.id)));
+        let n = 0; for (const id of d.items) { const it = getL(id); if (it && setParent(it, f)) n++; }
+        if (n) toast(f ? `${f.name} 안으로 넣음` : '프레임 밖으로 꺼냄');
+      }
       if (d.moved || d.dupd) commit();
       else if (d.clickId && !e.shiftKey) { S.sel = [d.clickId]; updateUI(); }
       break;
     case 'resize': case 'rotate': case 'gresize': commit(); break;
     case 'create':
       if (L.w < 3 && L.h < 3) { L.w = L.h = 100; L.x = d.start.x - 50; L.y = d.start.y - 50; }
+      if (L.type === 'frame') {
+        // 새 프레임이 완전히 감싼 레이어는 그 프레임의 하위로 (Figma처럼)
+        const fb = aabb(L);
+        for (const l of kidsOf(L.parent)) {
+          if (l === L || l.locked) continue;
+          const b = aabb(l);
+          if (b.x >= fb.x && b.y >= fb.y && b.x2 <= fb.x2 && b.y2 <= fb.y2) l.parent = L.id;
+        }
+      }
       setTool('select'); commit(); break;
     case 'line':
       if (L.w < 3 && L.h < 3) { S.doc.layers = S.doc.layers.filter(l => l !== L); S.sel = []; }
@@ -1346,6 +1522,7 @@ window.addEventListener('keydown', e => {
       i: () => e.altKey && openSize(), o: () => $('#file-open').click(), k: () => e.shiftKey && $('#file-place').click(),
       0: zoomFit, 1: () => zoomAt(1), '=': zoomIn, '+': zoomIn, '-': zoomOut,
       ']': () => e.shiftKey ? front() : forward(), '[': () => e.shiftKey ? back() : backward(),
+      g: () => e.altKey ? frameSelection() : e.shiftKey ? unframe() : null,
       '}': front, '{': back,
     };
     if (map[k]) { e.preventDefault(); map[k](); }
@@ -1356,7 +1533,7 @@ window.addEventListener('keydown', e => {
   if (e.shiftKey && k === 'v') { flip('flipY'); return; }
   if (e.shiftKey && e.code === 'Digit2') { zoomSel(); return; }
   if (e.shiftKey && e.code === 'Digit1') { zoomFit(); return; }
-  if (k === 'f') { openPrint(); return; }
+  if (e.shiftKey && k === 'f') { openPrint(); return; }
   if (TOOL_KEYS[k]) { setTool(TOOL_KEYS[k]); return; }
   if (S.tool === 'brush' && (k === '[' || k === ']')) { S.brushSize = clamp(S.brushSize + (k === ']' ? 2 : -2), 1, 400); syncOptions(); return; }
   switch (e.key) {
@@ -1367,6 +1544,8 @@ window.addEventListener('keydown', e => {
       break;
     case 'Enter':
       if (S.tool === 'crop') cropApply();
+      else if (e.shiftKey) selectParent();
+      else if (S.sel.length === 1 && sel()[0].type === 'frame') selectChildren();
       else if (S.sel.length === 1 && sel()[0].type === 'text') startTextEdit(sel()[0]);
       break;
     case 'ArrowLeft': case 'ArrowRight': case 'ArrowUp': case 'ArrowDown': {
@@ -1425,7 +1604,10 @@ cv.addEventListener('contextmenu', e => {
     + it('front', '맨 앞으로', 'Ctrl ⇧ ]') + it('forward', '앞으로', 'Ctrl ]') + it('backward', '뒤로', 'Ctrl [') + it('back', '맨 뒤로', 'Ctrl ⇧ [') + '<hr>'
     + it('flipX', '좌우 반전', '⇧ H') + it('flipY', '상하 반전', '⇧ V')
     + (img ? '<hr>' + it('cropTool', '자르기', 'C', S.sel.length === 1) + it('imgNatural', '원본 크기로') + (sel().some(l => l.crop) ? it('uncrop', '자르기 해제') : '') : '')
-    + (sel().some(l => l.type === 'frame') ? '<hr>' + it('exportFramePDF', 'PDF로 내보내기 (인쇄용)') + it('frameRotate', '가로 ↔ 세로') : '')
+    + '<hr>' + it('frameSelection', '프레임으로 묶기', 'Ctrl Alt G')
+    + (sel().some(l => l.type === 'frame') ? it('selectChildren', '하위 선택', 'Enter') + it('unframe', '프레임 해제', 'Ctrl ⇧ G') + it('exportSel', '프레임 내보내기') : '')
+    + (parentOf(sel()[0]) ? it('selectParent', '부모 프레임 선택', '⇧ Enter') : '')
+    + (sel().some(l => l.type === 'frame' && l.print) ? '<hr>' + it('exportFramePDF', 'PDF로 내보내기 (인쇄용)') + it('frameRotate', '가로 ↔ 세로') : '')
     + '<hr>' + it('imageSize', '크기 조정…', 'Ctrl Alt I') + it('zoomSel', '선택 영역 확대', '⇧ 2')
     : it('paste', '붙여넣기', 'Ctrl V') + it('place', '이미지 가져오기…') + it('selectAll', '모두 선택', 'Ctrl A') + '<hr>'
     + it('imageSize', '크기 조정…') + it('zoomFit', '전체 보기', '⇧ 1');
@@ -1441,6 +1623,7 @@ const A = {
   front, forward, backward, back, flipX: () => flip('flipX'), flipY: () => flip('flipY'),
   imageSize: openSize, cropTool: () => setTool('crop'), cropApply, cropCancel, uncrop,
   zoomFit, zoom100: () => zoomAt(1), zoomIn, zoomOut,
+  frameSelection, unframe, selectChildren, selectParent,
   printTemplate: openPrint, converter: () => openConverter(), frameRotate, toggleUnit: () => { S.doc.unit = isMM() ? 'px' : 'mm'; commit(); toast(isMM() ? `단위: mm (${docDpi()} dpi 기준)` : '단위: px'); },
   exportFramePDF: () => { openExport(); if (S.sel.length) { $('#ex-scope-sel').checked = true; EX.fmt = 'pdf'; updateExport(); } },
   zoomSel, toggleLeft: () => togglePanel('left'), toggleRight: () => togglePanel('right'), closePanels,
@@ -1505,6 +1688,7 @@ function renderOptions() {
   if (t === 'line') h += `<label>색 <input type="color" data-opt="stroke"></label><label>두께 <input type="number" min="1" max="500" data-opt="lineWidth"></label>`;
   if (t === 'brush') h += `<label>색 <input type="color" data-opt="brushColor"></label><label>크기 <input type="range" min="1" max="200" data-opt="brushSize"><output data-optout="brushSize"></output></label>`;
   if (t === 'text') h += `<label>글꼴 <select data-opt="font">${FONTS.map(f => `<option>${f[0]}</option>`).join('')}</select></label><label>크기 <input type="number" min="1" data-opt="fontSize"></label><label>색 <input type="color" data-opt="textColor"></label>`;
+  if (t === 'frame') h += `<label>크기 <select data-framepreset><option value="">직접 그리기</option>${SCREEN_PRESETS.map(([n, w, hh], i) => `<option value="${i}">${n} · ${w}×${hh}</option>`).join('')}</select></label><button class="sm" data-action="printTemplate">인쇄물 템플릿…</button>`;
   if (t === 'crop') h += `<label>비율 <select data-opt="cropRatio"><option value="0">자유</option><option value="orig">원본 비율</option><option value="1">1:1</option><option value="0.8">4:5</option><option value="1.3333">4:3</option><option value="1.7778">16:9</option><option value="0.5625">9:16</option></select></label><button class="sm primary" data-action="cropApply">적용 ↵</button><button class="sm" data-action="cropCancel">취소</button>`;
   h += `<span class="ob-hint">${hint}</span>`;
   $('#optionsbar').innerHTML = h; syncOptions();
@@ -1513,6 +1697,15 @@ function syncOptions() {
   $$('#optionsbar [data-opt]').forEach(i => { const v = S[i.dataset.opt]; if (i.type === 'checkbox') i.checked = !!v; else i.value = v; });
   $$('#optionsbar [data-optout]').forEach(o => o.textContent = S[o.dataset.optout]);
 }
+const SCREEN_PRESETS = [['Instagram 정사각', 1080, 1080], ['Instagram 세로', 1080, 1350], ['스토리 · 릴스', 1080, 1920], ['YouTube 썸네일', 1280, 720],
+  ['FHD', 1920, 1080], ['iPhone 16', 393, 852], ['Android', 412, 917], ['데스크톱', 1440, 1024], ['OG 이미지', 1200, 630]];
+$('#optionsbar').addEventListener('change', e => {
+  const s2 = e.target.closest('[data-framepreset]'); if (!s2 || s2.value === '') return;
+  const [n, w, h] = SCREEN_PRESETS[+s2.value], b = contentBox();
+  const x = b ? Math.round(b.x2 + 200) : Math.round(viewCenter().x - w / 2), y = b ? Math.round(b.y) : Math.round(viewCenter().y - h / 2);
+  const F = Object.assign(baseLayer('frame', x, y, w, h), { name: n, fill: '#ffffff', fillOn: true, clip: true });
+  S.doc.layers.push(F); S.sel = [F.id]; setTool('select'); commit(); zoomSel();
+});
 $('#optionsbar').addEventListener('input', e => {
   const i = e.target, k = i.dataset.opt; if (!k) return;
   S[k] = i.type === 'checkbox' ? i.checked : (i.type === 'number' || i.type === 'range') ? (parseFloat(i.value) || 0) : i.value;
@@ -1541,7 +1734,7 @@ const F = {
 let propsKey = '';
 function renderProps() {
   const ls = sel(), L = ls[0], D = S.doc;
-  const key = (ls.length ? ls.map(l => l.id + l.type + (l.locked ? 'L' : '') + (l.visible ? '' : 'H') + (l.crop ? 'C' : '')).join() : 'doc' + S.doc.layers.length) + (S.doc.unit || 'px') + (S.doc.colorMode || 'rgb');
+  const key = (ls.length ? ls.map(l => l.id + l.type + (l.locked ? 'L' : '') + (l.visible ? '' : 'H') + (l.crop ? 'C' : '') + (l.parent || '') + (l.type === 'frame' ? kidsOf(l.id).length : '')).join() : 'doc' + S.doc.layers.length) + (S.doc.unit || 'px') + (S.doc.colorMode || 'rgb');
   if (key === propsKey && $('#props').children.length) { syncProps(); return; }
   propsKey = key;
   let h = '';
@@ -1563,7 +1756,9 @@ function renderProps() {
   } else {
     const types = new Set(ls.map(l => l.type)), one = ls.length === 1;
     const has = t => types.has(t), only = (...t) => [...types].every(x => t.includes(x));
+    const P = one ? parentOf(L) : null;
     h += `<div class="sec-title"><span class="nm">${one ? esc(L.name) : `${ls.length}개 레이어`}</span><span class="tag">${one ? TYPE_NAME[L.type] : ''}</span>
+      ${P ? `<button class="parent-link" data-action="selectParent" title="부모 프레임 선택 (Shift Enter)">↖ ${esc(P.name)}</button>` : ''}
       <div class="qa">
         <button data-action="forward" title="앞으로 (Ctrl ])">${IC.up}</button><button data-action="backward" title="뒤로 (Ctrl [)">${IC.down}</button>
         <button data-action="toggleVis" title="보이기/숨기기">${L.visible ? IC.eye : IC.eyeOff}</button>
@@ -1586,6 +1781,13 @@ function renderProps() {
       h += `<div class="sec"><h4>변형</h4><div class="iconbtns" style="justify-content:flex-start"><button data-action="flipX" title="좌우 반전">${IC.fx}</button><button data-action="flipY" title="상하 반전">${IC.fy}</button></div></div>`;
     }
     if (one && L.type === 'frame') {
+      const nk = kidsOf(L.id).length;
+      h += `<div class="sec"><h4>프레임</h4>
+        <div class="row">${F.check('clip', '내용 자르기')}<span class="muted" style="margin-left:auto">하위 ${nk}개</span></div>
+        <div class="btnrow">${nk ? `<button class="btn" data-action="selectChildren">하위 선택</button>` : ''}<button class="btn" data-action="unframe">프레임 해제</button><button class="btn" data-action="exportSel">내보내기</button></div>
+      </div>`;
+    }
+    if (one && L.type === 'frame' && L.print) {
       h += `<div class="sec"><h4>인쇄 규격</h4>
         <div class="frsize" id="fr-size"></div>
         <div class="grid2" style="margin-top:8px">
@@ -1613,7 +1815,7 @@ function renderProps() {
     }
     if (only('path', 'line')) h += `<div class="sec"><h4>선</h4><div class="row">${F.color('stroke')}<div style="width:80px">${F.num('두께', 'strokeWidth', { min: .5, step: .5 })}</div></div>
       <div class="row"><span class="lbl">끝 모양</span>${F.seg('cap', [['round', '둥글게'], ['butt', '평평'], ['square', '사각']])}</div></div>`;
-    if (only('rect', 'image')) h += `<div class="sec"><h4>모서리</h4>${F.range('반경', 'radius', 0, 500, 1, 'px')}</div>`;
+    if (only('rect', 'image', 'frame')) h += `<div class="sec"><h4>모서리</h4>${F.range('반경', 'radius', 0, 500, 1, 'px')}</div>`;
     if (only('image')) {
       h += `<div class="sec"><h4>이미지</h4>
         <div class="btnrow">${one ? `<button class="btn" data-action="cropTool">자르기</button>` : ''}${ls.some(l => l.crop) ? `<button class="btn" data-action="uncrop">자르기 해제</button>` : ''}<button class="btn" data-action="imgNatural">원본 크기</button></div>
@@ -1667,7 +1869,7 @@ function syncProps() {
     const p2 = isDoc ? path.slice(4) : path, v = getCmyk(obj, p2, getVal(obj, p2) || '#000000');
     row.querySelectorAll('input').forEach((i, k) => { if (i !== document.activeElement) i.value = trimZeros(v[k], 1); });
   });
-  if (L && L.type === 'frame' && $('#fr-size')) {
+  if (L && L.type === 'frame' && L.print && $('#fr-size')) {
     const tm = frameTrimMM(L), d = L.print.dpi, pn = presetName(tm.w, tm.h);
     $('#fr-size').innerHTML = `<b>${esc(pn || '사용자 지정')}</b> ${trimZeros(tm.w, 2)} × ${trimZeros(tm.h, 2)} mm`;
     $('#fr-px').textContent = `출력 ${Math.round(L.w)} × ${Math.round(L.h)} px · ${d} dpi` + (L.print.bleed ? ` · 재단 여백 포함 ${trimZeros(tm.w + 2 * L.print.bleed, 2)} × ${trimZeros(tm.h + 2 * L.print.bleed, 2)} mm` : '');
@@ -1780,15 +1982,27 @@ function thumbFor(id) {
   const u = c.toDataURL('image/jpeg', .7); thumbs.set(id, u); return u;
 }
 function renderLayers() {
-  const ul = $('#layers'), ls = [...S.doc.layers].reverse();
+  const ul = $('#layers');
   $('#layercount').textContent = S.doc.layers.length || '';
-  if (!ls.length) { ul.innerHTML = '<li class="empty">레이어가 없습니다.<br>왼쪽 도구로 그리거나 이미지를 가져오세요.</li>'; return; }
+  if (!S.doc.layers.length) { ul.innerHTML = '<li class="empty">레이어가 없습니다.<br>왼쪽 도구로 그리거나 이미지를 가져오세요.</li>'; return; }
   if (ul.querySelector('input')) return;
-  ul.innerHTML = ls.map(L => {
+  // 선택한 레이어의 부모 프레임은 펼침
+  for (const L of sel()) for (let p = parentOf(L); p; p = parentOf(p)) p.collapsed = false;
+  const m = kidsMap(), rows = [];
+  const walk = (id, d) => {
+    for (const L of (m.get(id) || []).slice().reverse()) {
+      const nk = L.type === 'frame' ? (m.get(L.id) || []).length : 0;
+      rows.push({ L, d, nk });
+      if (nk && !L.collapsed) walk(L.id, d + 1);
+    }
+  };
+  walk(null, 0);
+  ul.innerHTML = rows.map(({ L, d, nk }) => {
     const tu = L.type === 'image' ? thumbFor(L.asset) : '';
     const thumb = tu ? `<img class="thumb" src="${tu}" alt="">` : `<span class="ic">${IC[L.type]}</span>`;
-    return `<li data-id="${L.id}" draggable="true" class="${S.sel.includes(L.id) ? 'sel' : ''} ${L.visible ? '' : 'hidden'}">
-      ${thumb}<span class="nm">${esc(L.name)}</span>
+    const caret = nk ? `<button class="caret ${L.collapsed ? '' : 'open'}" data-lact="fold" title="${L.collapsed ? '펼치기' : '접기'}">▸</button>` : '<span class="caret-sp"></span>';
+    return `<li data-id="${L.id}" draggable="true" style="padding-left:${4 + d * 16}px" class="${S.sel.includes(L.id) ? 'sel' : ''} ${L.visible && !chainHidden(L) ? '' : 'hidden'} ${L.type === 'frame' ? 'is-frame' : ''} ${d ? 'is-child' : ''}">
+      ${caret}${thumb}<span class="nm">${esc(L.name)}</span>
       <button class="la ${L.locked ? 'active' : ''}" data-lact="lock" title="잠금">${L.locked ? IC.lock : IC.unlock}</button>
       <button class="la ${L.visible ? '' : 'active'}" data-lact="vis" title="보이기/숨기기">${L.visible ? IC.eye : IC.eyeOff}</button></li>`;
   }).join('');
@@ -1798,7 +2012,10 @@ lul.addEventListener('click', e => {
   const li = e.target.closest('li[data-id]'); if (!li) return;
   const L = getL(li.dataset.id); if (!L) return;
   const act = e.target.closest('[data-lact]');
-  if (act) { if (act.dataset.lact === 'vis') L.visible = !L.visible; else L.locked = !L.locked; commit(); return; }
+  if (act) {
+    if (act.dataset.lact === 'fold') { L.collapsed = !L.collapsed; autosave(); renderLayers(); return; }
+    if (act.dataset.lact === 'vis') L.visible = !L.visible; else L.locked = !L.locked; commit(); return;
+  }
   if (e.target.tagName === 'INPUT') return;
   if (S.editing) finishTextEdit();
   if (e.shiftKey || e.metaKey || e.ctrlKey) { S.sel = S.sel.includes(L.id) ? S.sel.filter(i => i !== L.id) : [...S.sel, L.id]; }
@@ -1810,29 +2027,38 @@ lul.addEventListener('dblclick', e => {
   const nm = e.target.closest('.nm'); if (!nm) return;
   const L = getL(nm.parentElement.dataset.id); if (!L) return;
   nm.innerHTML = `<input value="${esc(L.name)}">`; const i = nm.querySelector('input'); i.focus(); i.select();
-  const done = ok => { if (ok && i.value.trim()) { L.name = i.value.trim(); L.autoName = false; } i.remove(); commit(); renderLayers(); renderProps(); propsKey = ''; renderProps(); };
+  const done = ok => { if (ok && i.value.trim()) { L.name = i.value.trim(); L.autoName = false; } i.remove(); commit(); renderLayers(); propsKey = ''; renderProps(); };
   i.addEventListener('keydown', ev => { ev.stopPropagation(); if (ev.key === 'Enter') done(true); if (ev.key === 'Escape') done(false); });
   i.addEventListener('blur', () => i.isConnected && done(true));
 });
 lul.addEventListener('mouseover', e => { const li = e.target.closest('li[data-id]'); const id = li ? li.dataset.id : null; if (id !== S.hover) { S.hover = id; draw(); } });
 lul.addEventListener('mouseleave', () => { S.hover = null; draw(); });
+/* 드래그로 순서 · 위계 바꾸기: 위/아래 = 같은 부모에서 순서, 프레임 가운데 = 그 프레임 안으로 */
 let dragId = null;
+const clearDrop = () => $$('#layers li').forEach(x => x.classList.remove('drop-above', 'drop-below', 'drop-inside'));
 lul.addEventListener('dragstart', e => { const li = e.target.closest('li[data-id]'); if (!li) return; dragId = li.dataset.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragId); });
 lul.addEventListener('dragover', e => {
   if (!dragId) return; const li = e.target.closest('li[data-id]'); if (!li) return; e.preventDefault();
-  $$('#layers li').forEach(x => x.classList.remove('drop-above', 'drop-below'));
-  const r = li.getBoundingClientRect(); li.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-above' : 'drop-below');
+  clearDrop();
+  const t = getL(li.dataset.id), r = li.getBoundingClientRect(), rel = (e.clientY - r.top) / r.height;
+  li.classList.add(t && t.type === 'frame' && rel > .25 && rel < .75 ? 'drop-inside' : rel < .5 ? 'drop-above' : 'drop-below');
 });
 lul.addEventListener('drop', e => {
   if (!dragId) return; e.preventDefault();
-  const li = e.target.closest('li[data-id]'); const above = li?.classList.contains('drop-above');
-  $$('#layers li').forEach(x => x.classList.remove('drop-above', 'drop-below'));
-  if (!li || li.dataset.id === dragId) { dragId = null; return; }
-  const arr = S.doc.layers, from = arr.findIndex(l => l.id === dragId), [m] = arr.splice(from, 1);
-  const ti = arr.findIndex(l => l.id === li.dataset.id);
-  arr.splice(above ? ti + 1 : ti, 0, m); dragId = null; commit();
+  const li = e.target.closest('li[data-id]');
+  const zone = li ? (li.classList.contains('drop-inside') ? 'in' : li.classList.contains('drop-above') ? 'above' : 'below') : null;
+  clearDrop();
+  const m = getL(dragId), t = li && getL(li.dataset.id); dragId = null;
+  if (!m || !t || t === m || isAncestor(m, t)) return;  // 자기 하위로는 못 넣음
+  const a = S.doc.layers;
+  if (zone === 'in') { m.parent = t.id; t.collapsed = false; a.splice(a.indexOf(m), 1); a.push(m); }
+  else {
+    m.parent = t.parent || null; a.splice(a.indexOf(m), 1);
+    const ti = a.indexOf(t); a.splice(zone === 'above' ? ti + 1 : ti, 0, m);  // 목록 위쪽 = 더 앞
+  }
+  S.sel = [m.id]; commit();
 });
-lul.addEventListener('dragend', () => { dragId = null; $$('#layers li').forEach(x => x.classList.remove('drop-above', 'drop-below')); });
+lul.addEventListener('dragend', () => { dragId = null; clearDrop(); });
 
 /* ---------------- misc ui ---------------- */
 let toastT = 0;
@@ -1881,6 +2107,19 @@ function normDoc(d) {
   if (!d.unit) d.unit = 'px';
   if (!d.dpi) d.dpi = 300;
   if (!d.colorMode) d.colorMode = 'rgb';
+  if (!d.v2) {
+    // 예전 문서: 프레임이 완전히 감싸고 있던 레이어를 그 프레임의 하위로
+    d.v2 = true;
+    for (const F of d.layers.filter(l => l.type === 'frame')) {
+      if (F.clip === undefined) F.clip = true;
+      if (F.parent) continue;
+      const fb = aabb(F), fi = d.layers.indexOf(F);
+      d.layers.forEach((l, i) => {
+        if (i <= fi || l.parent || l.type === 'frame') return;
+        const b = aabb(l); if (b.x >= fb.x - .5 && b.y >= fb.y - .5 && b.x2 <= fb.x2 + .5 && b.y2 <= fb.y2 + .5) l.parent = F.id;
+      });
+    }
+  }
   return d;
 }
 
@@ -1964,7 +2203,7 @@ function addFrame(name, wmm, hmm, dpi, bleed) {
   if (b) { x = Math.round(b.x2 + 200); y = Math.round(b.y); }
   else { const c = viewCenter(); x = Math.round(c.x - w / 2); y = Math.round(c.y - h / 2); }
   const L = Object.assign(baseLayer('frame', x, y, w, h), {
-    name, fill: '#ffffff', fillOn: true, strokeOn: false, print: { dpi, bleed },
+    name, fill: '#ffffff', fillOn: true, strokeOn: false, clip: true, print: { dpi, bleed },
   });
   S.doc.layers.unshift(L);  // 프레임은 맨 아래 (그 위에 이미지·글자를 올림)
   S.doc.dpi = dpi;
@@ -2026,10 +2265,10 @@ async function zlibDeflate(u8) {
   const st = new Blob([u8]).stream().pipeThrough(new CompressionStream('deflate'));
   return new Uint8Array(await new Response(st).arrayBuffer());
 }
-async function buildPDF(canvas, wPt, hPt, cs, bleedPt, colorMap) {
+function toPdfRaw(canvas, cmyk, colorMap) {
   const W = canvas.width, H = canvas.height;
   const px = canvas.getContext('2d').getImageData(0, 0, W, H).data, n = W * H;
-  const cmyk = cs === 'cmyk', raw = new Uint8Array(n * (cmyk ? 4 : 3));
+  const raw = new Uint8Array(n * (cmyk ? 4 : 3));
   for (let i = 0, j = 0; i < n * 4; i += 4) {
     const a = px[i + 3] / 255;  // 남은 투명 부분은 흰 종이 위에 합성
     const r = Math.round(px[i] * a + 255 * (1 - a)), g = Math.round(px[i + 1] * a + 255 * (1 - a)), b = Math.round(px[i + 2] * a + 255 * (1 - a));
@@ -2040,30 +2279,36 @@ async function buildPDF(canvas, wPt, hPt, cs, bleedPt, colorMap) {
     if (mx === 0) { raw[j++] = 0; raw[j++] = 0; raw[j++] = 0; raw[j++] = 255; continue; }
     raw[j++] = Math.round((mx - r) * 255 / mx); raw[j++] = Math.round((mx - g) * 255 / mx); raw[j++] = Math.round((mx - b) * 255 / mx); raw[j++] = 255 - mx;
   }
-  const img = await zlibDeflate(raw);
-  const enc = new TextEncoder(), parts = [], offs = [];
+  return raw;
+}
+/* pages: [{ canvas, wPt, hPt, bleedPt }] → 한 파일, 프레임마다 한 쪽 */
+async function buildPDF(pages, cs, colorMap) {
+  const cmyk = cs === 'cmyk', enc = new TextEncoder(), parts = [], offs = [];
   let len = 0;
   const push = x => { const u = typeof x === 'string' ? enc.encode(x) : x; parts.push(u); len += u.length; };
   const f = v => String(Math.round(v * 10000) / 10000);
   const obj = (id, body) => { offs[id] = len; push(`${id} 0 obj\n${body}\nendobj\n`); };
+  const n = pages.length, info = 3 + n * 3;
   push('%PDF-1.4\n%\u00e2\u00e3\u00cf\u00d3\n');
   obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
-  obj(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
-  const media = `[0 0 ${f(wPt)} ${f(hPt)}]`;
-  const boxes = bleedPt > 0
-    ? `/BleedBox ${media} /TrimBox [${f(bleedPt)} ${f(bleedPt)} ${f(wPt - bleedPt)} ${f(hPt - bleedPt)}]`
-    : `/TrimBox ${media}`;
-  obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox ${media} ${boxes} /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`);
-  offs[4] = len;
-  push(`4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${W} /Height ${H} /ColorSpace /${cmyk ? 'DeviceCMYK' : 'DeviceRGB'} /BitsPerComponent 8 /Filter /FlateDecode /Length ${img.length} >>\nstream\n`);
-  push(img); push('\nendstream\nendobj\n');
-  const content = `q ${f(wPt)} 0 0 ${f(hPt)} 0 0 cm /Im0 Do Q`;
-  obj(5, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
-  obj(6, '<< /Producer (image editor) >>');
+  obj(2, `<< /Type /Pages /Kids [${pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ')}] /Count ${n} >>`);
+  for (let i = 0; i < n; i++) {
+    const { canvas, wPt, hPt, bleedPt } = pages[i], po = 3 + i * 3, io = po + 1, co = po + 2;
+    const media = `[0 0 ${f(wPt)} ${f(hPt)}]`;
+    const boxes = bleedPt > 0 ? `/BleedBox ${media} /TrimBox [${f(bleedPt)} ${f(bleedPt)} ${f(wPt - bleedPt)} ${f(hPt - bleedPt)}]` : `/TrimBox ${media}`;
+    obj(po, `<< /Type /Page /Parent 2 0 R /MediaBox ${media} ${boxes} /Resources << /XObject << /Im0 ${io} 0 R >> >> /Contents ${co} 0 R >>`);
+    const img = await zlibDeflate(toPdfRaw(canvas, cmyk, colorMap));
+    offs[io] = len;
+    push(`${io} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /${cmyk ? 'DeviceCMYK' : 'DeviceRGB'} /BitsPerComponent 8 /Filter /FlateDecode /Length ${img.length} >>\nstream\n`);
+    push(img); push('\nendstream\nendobj\n');
+    const content = `q ${f(wPt)} 0 0 ${f(hPt)} 0 0 cm /Im0 Do Q`;
+    obj(co, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+  }
+  obj(info, '<< /Producer (image editor) >>');
   const xref = len;
-  let x = 'xref\n0 7\n0000000000 65535 f \n';
-  for (let i = 1; i <= 6; i++) x += String(offs[i]).padStart(10, '0') + ' 00000 n \n';
-  push(x + `trailer\n<< /Size 7 /Root 1 0 R /Info 6 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  let x = `xref\n0 ${info + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= info; i++) x += String(offs[i]).padStart(10, '0') + ' 00000 n \n';
+  push(x + `trailer\n<< /Size ${info + 1} /Root 1 0 R /Info ${info} 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
   return new Blob(parts, { type: 'application/pdf' });
 }
 
